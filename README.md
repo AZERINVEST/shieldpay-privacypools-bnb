@@ -1,4 +1,4 @@
-# ShieldPay v1.2 — Private DAO & AI-Agent Payroll on BNB Chain
+# ShieldPay v1.3 — Private DAO & AI-Agent Payroll on BNB Chain
 
 > **BNB Chain Privacy Hackathon — Privacy Pools v2 Track (`$2,500`, powered by 0xbow)**  
 > Compliant shielded payroll & contributor payouts on BNB Smart Chain using the official `@0xbow/privacy-pools-v2-sdk@1.1.0`.
@@ -16,7 +16,7 @@ On-chain DAOs, startups, and autonomous AI-agent treasuries on BNB Chain face a 
    - Enforces the live on-chain native BNB `minAmount` (`0.02 BNB`) queried from BSC Mainnet `Entrypoint`.
 2. **ASP Association Set Compliance & Self-Custodial Ragequit:**
    - Approved treasury labels are proven against a LeanIMT Association Set root.
-   - Flagged/sanctioned sources are excluded from shielded withdrawals (`NoApprovedShieldedFunds`), while self-custodial **Ragequit** returns funds directly to the original depositor without relayer permission (and without touching pending clean notes).
+   - Deposits marked via the simulated flagged-source toggle are excluded from shielded withdrawals (`NoApprovedShieldedFunds`), while self-custodial **Ragequit** simulation marks funds returned to the original depositor without relayer permission (and without touching pending clean notes).
 3. **Batch ERC-5564 Stealth Payroll (`@0xbow/privacy-pools-v2-sdk/stealth` + `/batch-fee`):**
    - Enforces `MAX_BATCH = 10` and computes anti-cherry-pick per-item relay fees via `computeBatchFees()` honoring the live `Entrypoint` `maxRelayFee`.
    - Generates CSPRNG secp256k1 ephemeral keypairs (`generateEphemeralKeyPair(SCHEME_CANONICAL)`), derives one-time stealth addresses (`deriveStealthAddress`), and encodes real ERC-5564 `announce()` calldata targeting `0x55649e01b5df198d18d95b5cc5051630cfd45564`.

@@ -134,7 +134,7 @@ function requireSession(req, res, bodyRunId) {
   const cookies = parseCookies(req);
   const sid = cookies[SESSION_COOKIE];
   if (!sid || !sessionRuns.has(sid)) {
-    sendJson(res, 403, { ok: false, error: "SessionMismatch", message: "Initialize a demo session first via /api/session/state." });
+    sendJson(res, 403, { ok: false, error: "SessionMismatch", message: "Session expired or not initialized. Click 'Reset Session' or reload the page." });
     return null;
   }
   const runId = sessionRuns.get(sid);
@@ -223,7 +223,8 @@ const HONEST_DISCLOSURE = Object.freeze({
     ],
     visibleOnChain: [
       "Treasury deposit amount, token, and timestamp at Entrypoint (0xca1e...F0C3)",
-      "Withdrawal amount, one-time stealth address, relayer fee, and ERC-5564 announcement timestamp (correlating exact deposit == withdrawal amounts in the same block weakens anonymity — batching & splitting mitigates this)",
+      "The Association Set Provider (0xbow ASP) can decrypt XChaCha20-Poly1305 _aspCiphertext deposit metadata (noteAddressHash, tokenId, value, depositSecret) for compliance screening",
+      "Withdrawal amount, one-time stealth address, relayer fee, and ERC-5564 announcement timestamp (all payouts inside one batch share a relay window and are linkable to each other; correlating exact deposit == withdrawal amounts in the same block weakens anonymity)",
       "Ragequit self-custodial exit links back to the original depositor address by design",
     ],
   },
@@ -244,7 +245,7 @@ export function createAppServer() {
         return sendJson(res, 200, {
           ok: true,
           service: "shieldpay-privacypools-bnb",
-          version: "1.2.0",
+          version: "1.3.0",
           sdk: "@0xbow/privacy-pools-v2-sdk@1.1.0",
           track: "BNB Privacy Hackathon — Privacy Pools v2 ($2,500)",
           chainId: BNB_PRIVACY_POOLS_V2.chainId,
@@ -257,7 +258,7 @@ export function createAppServer() {
         const snapshot = await getLiveBnbProofSnapshot();
         return sendJson(res, 200, {
           ok: true,
-          version: "1.2.0",
+          version: "1.3.0",
           sdk: "@0xbow/privacy-pools-v2-sdk@1.1.0",
           liveBnbMainnet: snapshot,
           honestDisclosure: HONEST_DISCLOSURE,
@@ -360,6 +361,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   await engine.init();
   const server = createAppServer();
   server.listen(PORT, () => {
-    console.log(`[shieldpay] listening on http://localhost:${PORT} (v1.1.0, SDK @0xbow/privacy-pools-v2-sdk@1.1.0)`);
+    console.log(`[shieldpay] listening on http://localhost:${PORT} (v1.3.0, SDK @0xbow/privacy-pools-v2-sdk@1.1.0)`);
   });
 }

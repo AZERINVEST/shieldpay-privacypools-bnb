@@ -2,21 +2,54 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ShieldPayEngine, parseStrictBnbAmount } from "../src/shieldPayEngine.mjs";
 import { createAppServer } from "../src/server.mjs";
-import { MAX_BATCH } from "@0xbow/privacy-pools-v2-sdk/batch-fee";
+import { MAX_BATCH, computeBatchFees } from "@0xbow/privacy-pools-v2-sdk/batch-fee";
 import { CANONICAL_ANNOUNCER_ADDRESS } from "@0xbow/privacy-pools-v2-sdk/stealth";
+import {
+  CryptoService,
+  ENTRYPOINT_DEPOSIT_ABI,
+  COMMITMENT_LEAF_TAG,
+  EvmAddressFieldConverter,
+  utils as sdkUtils,
+} from "@0xbow/privacy-pools-v2-sdk";
+import { decodeFunctionData, toHex } from "viem";
+import { NATIVE_BNB_ASSET } from "../src/bnbConfig.mjs";
 
 test("1. Full Privacy Pools v2 E2E: NoteComputationService, AEAD ASP ciphertext, LeanIMT ASP proof, Ragequit, ERC-5564 stealth batch & view-tag key recovery", async () => {
   const engine = new ShieldPayEngine();
   await engine.init();
   const run = engine.createRun();
 
-  const clean = await engine.shieldDeposit(run.runId, { amountBnb: "3.5", isFlaggedSource: false });
+  const aspKp = new CryptoService().generateEphemeralKeyPair();
+  const clean = await engine.shieldDeposit(run.runId, { amountBnb: "3.5", aspPublicKey: aspKp.publicKey, isFlaggedSource: false });
   assert.equal(clean.note.stateProofVerified, true);
   assert.ok(clean.note.commitment.startsWith("0x"));
   assert.ok(clean.note.noteAddressHash.startsWith("0x"));
   assert.equal("nullifierHash" in clean.note, false, "nullifierHash must not be emitted at deposit time");
   assert.equal(clean.note.depositCall.groth16ProofPlaceholder, true);
   assert.ok(clean.note.aspCiphertextBytes > 64);
+
+  // Verify SDK-exact stateLeaf = Poseidon(COMMITMENT_LEAF_TAG, commitment, timestamp)
+  const expectedStateLeaf = engine.hashService.hash([
+    COMMITMENT_LEAF_TAG,
+    clean.note.commitment,
+    toHex(BigInt(clean.note.simulatedTimestamp)),
+  ]);
+  assert.equal(clean.note.stateLeaf, expectedStateLeaf);
+
+  // Verify SDK-exact deposit pubSignals[1] === tokenId, pubSignals[2] === amountWei & utils.decodeASPCipherText round-trip
+  const decoded = decodeFunctionData({ abi: ENTRYPOINT_DEPOSIT_ABI, data: clean.note.depositCall.data });
+  const tokenIdField = new EvmAddressFieldConverter().toField(NATIVE_BNB_ASSET);
+  assert.equal(decoded.args[0].pubSignals[0], BigInt(clean.note.commitment));
+  assert.equal(decoded.args[0].pubSignals[1], BigInt(tokenIdField));
+  assert.equal(decoded.args[0].pubSignals[2], 3_500_000_000_000_000_000n);
+  assert.equal(decoded.args[0].pubSignals[3], BigInt(clean.note.depositContext));
+  const aspDecoded = sdkUtils.decodeASPCipherText(
+    decoded.args[2],
+    { aspPrivateKey: aspKp.privateKey },
+    { cryptoService: engine.cryptoService }
+  );
+  assert.equal(aspDecoded.noteAddressHash, clean.note.noteAddressHash);
+  assert.equal(aspDecoded.metadata, "0x0");
 
   const flagged = await engine.shieldDeposit(run.runId, { amountBnb: "0.5", isFlaggedSource: true });
   assert.equal(flagged.note.aspStatus, "BLOCKED_BY_ASP");
@@ -27,10 +60,11 @@ test("1. Full Privacy Pools v2 E2E: NoteComputationService, AEAD ASP ciphertext,
   assert.equal(rqOnly.ragequits.length, 1);
   assert.equal(rqOnly.ragequits[0].returnedToDepositor, run.treasuryDepositor);
 
-  // Now approve clean notes in ASP
+  // Now approve clean notes in ASP & verify SDK-exact labelHash leaf
   const asp = await engine.runAspScreening(run.runId, { approvePendingClean: true, triggerRagequitOnBlocked: false });
   assert.equal(asp.approvedCount, 1);
   assert.equal(asp.verifiedProofs[0].verified, true);
+  assert.equal(asp.verifiedProofs[0].labelHash, engine.noteService.computeLabelHash(clean.note.label));
 
   // Batch stealth payroll across all 3 recipients
   const payouts = [
@@ -104,6 +138,12 @@ test("3. Strict input validation: scientific notation, infeasible batch fee, nul
   await assert.rejects(
     () => engine.executeStealthPayroll(run.runId, { payouts: [{ recipientId: run.recipients[0].id, amountBnb: "0.0006" }] }),
     /BelowMinPayout/
+  );
+
+  // Direct SDK computeBatchFees InfeasibleBatchFee check
+  assert.throws(
+    () => computeBatchFees({ relayCost: 500_000_000_000_000n, feeBps: 30n, flatFee: 0n, maxRelayFee: 2_000_000_000_000_000_000n, amountOuts: [100_000_000_000_000n] }),
+    (err) => err.name === "InfeasibleBatchFee"
   );
 
   // Null payout entry

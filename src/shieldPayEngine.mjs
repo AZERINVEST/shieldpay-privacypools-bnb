@@ -8,8 +8,11 @@ import {
   CryptoService,
   NoteComputationService,
   EvmAddressFieldConverter,
+  EvmContextHashService,
   TokenIdFieldSchema,
   ENTRYPOINT_DEPOSIT_ABI,
+  COMMITMENT_LEAF_TAG,
+  utils as sdkUtils,
 } from "@0xbow/privacy-pools-v2-sdk";
 import {
   SCHEME_CANONICAL,
@@ -95,6 +98,7 @@ export class ShieldPayEngine {
     this.hashService = new PoseidonHashService();
     this.cryptoService = new CryptoService();
     this.addressConverter = new EvmAddressFieldConverter();
+    this.contextHashService = new EvmContextHashService();
     this.merkleService = null;
     this.noteService = null;
     this.ready = false;
@@ -240,23 +244,21 @@ export class ShieldPayEngine {
         label,
       });
 
-      // Official Privacy Pools v2 XChaCha20-Poly1305 AEAD ASP ciphertext (100% compatible with decodeASPCipherText)
+      // Official Privacy Pools v2 XChaCha20-Poly1305 AEAD ASP ciphertext via SDK utils.encodeASPCipherText
       const validatedAspKey = isValidX25519PublicKey(aspPublicKey)
         ? aspPublicKey
         : BNB_PRIVACY_POOLS_V2.fallbackAspPublicKey;
-      const aspEph = this.cryptoService.generateEphemeralKeyPair();
-      const aspSharedSecret = this.cryptoService.ecdh(aspEph.privateKey, validatedAspKey);
-      const aspPlaintext = new TextEncoder().encode(
-        JSON.stringify({
+      const aspCiphertext = sdkUtils.encodeASPCipherText(
+        {
           noteAddressHash,
           tokenId: tokenIdField,
           value: valueHex,
           depositSecret,
           metadata: "0x0",
-        })
+        },
+        { aspPublicKey: validatedAspKey },
+        { cryptoService: this.cryptoService }
       );
-      const aspEncrypted = this.cryptoService.encrypt(aspPlaintext, aspSharedSecret);
-      const aspCiphertext = `0x${aspEph.publicKey.slice(2)}${aspEncrypted.slice(2)}`;
 
       // Official Privacy Pools v2 RLP + AEAD NoteData (separate ephemeral keypair from ASP)
       const noteData = this.noteService.generateNoteData(
@@ -264,14 +266,23 @@ export class ShieldPayEngine {
         run.treasuryViewingPubKey
       );
 
+      // Official v2 state tree leaf: Poseidon(COMMITMENT_LEAF_TAG, commitment, timestamp)
+      // In production timestamp comes from the mined deposit block; simulated locally in zero-gas demo.
+      const simulatedDepositTimestamp = BigInt(Math.floor(Date.now() / 1000));
+      const stateLeaf = this.hashService.hash([
+        COMMITMENT_LEAF_TAG,
+        commitment,
+        toHex(simulatedDepositTimestamp),
+      ]);
+
       // Build & verify LeanIMT state tree without mutating state until verified
-      const nextLeaves = [...run.stateLeaves, commitment];
+      const nextLeaves = [...run.stateLeaves, stateLeaf];
       const stateTree = this.merkleService.generateTree(nextLeaves);
       const leafIndex = nextLeaves.length - 1;
       const rawProof = stateTree.generateProof(leafIndex);
       const stateProof = {
         root: stateTree.root,
-        leaf: commitment,
+        leaf: stateLeaf,
         index: rawProof.index,
         siblings: rawProof.siblings,
       };
@@ -281,6 +292,7 @@ export class ShieldPayEngine {
       }
 
       // Entrypoint v2 deposit() ABI encoding preview (placeholder Groth16 proof — non-broadcastable in zero-gas demo)
+      const depositContext = this.contextHashService.computeDepositContext(noteData);
       const depositCalldata = encodeFunctionData({
         abi: ENTRYPOINT_DEPOSIT_ABI,
         functionName: "deposit",
@@ -292,7 +304,7 @@ export class ShieldPayEngine {
               [0n, 0n],
             ],
             pC: [0n, 0n],
-            pubSignals: [BigInt(commitment), BigInt(label), amountWei, BigInt(precommitment)],
+            pubSignals: [BigInt(commitment), BigInt(tokenIdField), amountWei, BigInt(depositContext)],
           },
           {
             hint: noteData.hint,
@@ -312,10 +324,14 @@ export class ShieldPayEngine {
         noteAddressHash,
         precommitment,
         label,
+        labelHash: this.noteService.computeLabelHash(label),
         commitment,
+        stateLeaf,
+        simulatedTimestamp: simulatedDepositTimestamp.toString(),
+        depositContext,
         noteDataHint: noteData.hint,
         aspCiphertextBytes: (aspCiphertext.length - 2) / 2,
-        aspEncryptionScheme: "X25519-ECDH + XChaCha20-Poly1305 AEAD (0xbow v2 wire format)",
+        aspEncryptionScheme: "SDK utils.encodeASPCipherText (X25519 + XChaCha20-Poly1305 AEAD)",
         stateLeafIndex: stateProof.index,
         stateRoot: stateTree.root,
         stateProofVerified,
@@ -374,8 +390,9 @@ export class ShieldPayEngine {
 
       const proofs = [];
       if (approvePendingClean && run.aspApprovedLabels.length > 0) {
-        // Single LeanIMT build + O(log N) proof per leaf (eliminates O(N^2) rebuilds)
-        const aspTree = this.merkleService.generateTree(run.aspApprovedLabels);
+        // Official SDK ASP tree leaves: Poseidon(label) via noteService.computeLabelHash(label)
+        const aspLeaves = run.aspApprovedLabels.map((l) => this.noteService.computeLabelHash(l));
+        const aspTree = this.merkleService.generateTree(aspLeaves);
         run.aspLocalRoot = aspTree.root;
         for (const note of run.shieldedNotes) {
           if (note.aspStatus === "APPROVED_IN_ASP") {
@@ -383,7 +400,7 @@ export class ShieldPayEngine {
             const rawProof = aspTree.generateProof(idx);
             const proof = {
               root: aspTree.root,
-              leaf: note.label,
+              leaf: aspLeaves[idx],
               index: rawProof.index,
               siblings: rawProof.siblings,
             };
@@ -393,6 +410,7 @@ export class ShieldPayEngine {
             proofs.push({
               noteId: note.noteId,
               label: note.label,
+              labelHash: aspLeaves[idx],
               aspRoot: aspTree.root,
               verified: valid,
               siblingsCount: proof.siblings.length,

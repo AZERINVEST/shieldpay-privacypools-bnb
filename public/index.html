@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ShieldPay v1.2 — Private DAO &amp; Agent Payroll on BNB Chain (0xbow Privacy Pools v2)</title>
+  <title>ShieldPay v1.3 — Private DAO &amp; Agent Payroll on BNB Chain (0xbow Privacy Pools v2)</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
@@ -85,7 +85,7 @@
   <div class="wrap">
     <header>
       <div>
-        <h1>ShieldPay v1.2 — Private DAO &amp; Agent Payroll</h1>
+        <h1>ShieldPay v1.3 — Private DAO &amp; Agent Payroll</h1>
         <div class="sub">Compliant shielded payroll on BNB Smart Chain powered by official <code>@0xbow/privacy-pools-v2-sdk@1.1.0</code>: v2 <code>NoteComputationService</code> commitments, XChaCha20-Poly1305 AEAD ASP encryption, LeanIMT screening, ERC-5564 stealth payouts, and anti-cherry-pick batch relay fees.</div>
       </div>
       <div class="top-actions">
@@ -122,7 +122,7 @@
             <p class="desc">Computes official v2 BN254 Poseidon commitments (<code>computeNoteAddressHash</code>, <code>computePrecommitment</code>, <code>computeLabel</code>, <code>computeFullCommitment</code>), encrypts ASP metadata with X25519 + XChaCha20-Poly1305 AEAD, and encodes RLP v2 <code>NoteData</code>.</p>
             <div class="row">
               <label for="inp-amount">Amount (BNB):</label>
-              <input id="inp-amount" type="number" step="0.1" min="0.02" max="100" value="3.5" style="width:105px" />
+              <input id="inp-amount" type="number" step="0.01" min="0.02" max="100" value="3.5" style="width:105px" />
               <button class="btn primary action-btn" id="btn-deposit" disabled>Deposit Clean Funds</button>
               <button class="btn danger action-btn" id="btn-deposit-flagged" disabled>Simulate Flagged Source (0.5 BNB)</button>
             </div>
@@ -295,7 +295,7 @@
           <tr>
             <td><strong>${esc(r.label)}</strong></td>
             <td>${esc(r.role)}</td>
-            <td><input type="number" step="0.1" min="0.02" max="100" data-rec-id="${esc(r.id)}" value="${defaults[i] || "0.5"}" style="width:92px" /></td>
+            <td><input type="number" step="0.01" min="0.02" max="100" data-rec-id="${esc(r.id)}" value="${defaults[i] || "0.5"}" style="width:92px" /></td>
           </tr>
         `).join("");
         sel.innerHTML = st.recipients.map((r) => `<option value="${esc(r.id)}">${esc(r.label)} — ${esc(r.role)}</option>`).join("");
@@ -365,18 +365,27 @@
       tag.className = `tag ${live.live ? "ok" : "warn"}`;
 
       const liveSet = new Set(live.liveQueriedContracts || []);
+      const rpcSrc = live.live ? "Live RPC" : "Fallback";
+      const pvDisplay = live.verifiedPoolVault
+        ? `${live.verifiedPoolVault} (${live.poolVaultMatchesStatic ? "matches static ref" : "differs from static ref"})`
+        : live.contracts.PoolVault;
       const rows = [
-        ["ASPRegistry Latest Root (live RPC)", live.aspRegistry?.latestRoot || "N/A", "https://bscscan.com/address/" + live.contracts.ASPRegistry, "Live RPC"],
-        ["ASP Association Set IPFS CID (live RPC)", live.aspRegistry?.ipfsCID || "N/A", "", "Live RPC"],
-        ["0xbow ASP Public Key (X25519)", live.aspRegistry?.aspPublicKey || "N/A", "https://api-v2.0xbow.io/public-key", live.aspRegistry?.aspPublicKeySource || "API"],
-        ["Native BNB Min Deposit / Max Relay Fee", `${live.nativeBnbConfig?.minAmountBnb} BNB / ${live.nativeBnbConfig?.maxRelayFeeBnb} BNB`, "", "Live RPC"],
-        ...Object.entries(live.contracts).map(([k, v]) => [k, v, "https://bscscan.com/address/" + v, liveSet.has(k) ? "Live RPC" : "Static Ref"]),
+        ["ASPRegistry Latest Root", live.aspRegistry?.latestRoot || "N/A (RPC degraded)", "https://bscscan.com/address/" + live.contracts.ASPRegistry, rpcSrc],
+        ["ASP Association Set IPFS CID", live.aspRegistry?.ipfsCID || "N/A (RPC degraded)", "", rpcSrc],
+        ["0xbow ASP Public Key (X25519)", live.aspRegistry?.aspPublicKey || "N/A", "https://api-v2.0xbow.io/public-key", live.aspRegistry?.aspPublicKeySource || "Fallback"],
+        ["Native BNB Min Deposit / Max Relay Fee", `${live.nativeBnbConfig?.minAmountBnb} BNB / ${live.nativeBnbConfig?.maxRelayFeeBnb} BNB (vetting ${live.nativeBnbConfig?.vettingFeeBps} bps)`, "", rpcSrc],
+        ...Object.entries(live.contracts).map(([k, v]) => [
+          k,
+          k === "PoolVault" ? pvDisplay : v,
+          "https://bscscan.com/address/" + v,
+          liveSet.has(k) ? rpcSrc : "Static Ref",
+        ]),
       ];
       document.getElementById("proof-contracts-body").innerHTML = rows.map(([k, v, href, src]) => `
         <tr>
           <td><strong>${esc(k)}</strong></td>
           <td><code>${esc(v)}</code></td>
-          <td><span class="tag ${src === "Live RPC" ? "ok" : "blue"}">${esc(src)}</span> ${href ? `<a href="${esc(href)}" target="_blank" rel="noopener">Verify ↗</a>` : ""}</td>
+          <td><span class="tag ${src === "Live RPC" ? "ok" : src === "Fallback" ? "warn" : "blue"}">${esc(src)}</span> ${href ? `<a href="${esc(href)}" target="_blank" rel="noopener">Verify ↗</a>` : ""}</td>
         </tr>
       `).join("");
 
