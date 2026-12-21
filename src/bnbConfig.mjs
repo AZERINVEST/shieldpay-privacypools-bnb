@@ -11,6 +11,13 @@ export const BNB_MAINNET_RPC = process.env.BSC_RPC_URL || "https://bsc-dataseed.
 export const OXBOW_ASP_API = "https://api-v2.0xbow.io";
 export const NATIVE_BNB_ASSET = "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE";
 
+const HEX_32_RE = /^0x[0-9a-fA-F]{64}$/;
+const ZERO_32 = "0x" + "0".repeat(64);
+
+export function isValidX25519PublicKey(key) {
+  return typeof key === "string" && HEX_32_RE.test(key) && key !== ZERO_32;
+}
+
 /** Verified live BSC Mainnet (chainId 56) 0xbow Privacy Pools v2 contracts */
 export const BNB_PRIVACY_POOLS_V2 = Object.freeze({
   chainId: 56,
@@ -64,6 +71,11 @@ async function fetchLiveSnapshot() {
   const minAmountWei = BigInt(nativeCfg.minAmount);
   const maxRelayFeeWei = BigInt(nativeCfg.maxRelayFee);
   const vettingFeeBps = BigInt(nativeCfg.vettingFeeBPS);
+  const liveKey = aspKeyResp?.publicKey;
+  const validLiveKey = isValidX25519PublicKey(liveKey);
+  const poolVaultMatchesStatic =
+    typeof poolVault === "string" &&
+    poolVault.toLowerCase() === BNB_PRIVACY_POOLS_V2.contracts.PoolVault.toLowerCase();
 
   return {
     live: true,
@@ -73,12 +85,15 @@ async function fetchLiveSnapshot() {
     chainName: BNB_PRIVACY_POOLS_V2.chainName,
     blockNumber: blockNumber.toString(),
     contracts: BNB_PRIVACY_POOLS_V2.contracts,
+    liveQueriedContracts: ["Entrypoint", "ASPRegistry", "PoolVault"],
+    staticReferenceContracts: ["AccessRouter", "PrivacyPoolRelay", "RelaySwaps", "ERC5564Announcer"],
     verifiedPoolVault: poolVault,
+    poolVaultMatchesStatic,
     aspRegistry: {
       latestRoot: String(aspData.root),
       ipfsCID: String(aspData.ipfsCID),
-      aspPublicKey: aspKeyResp?.publicKey || BNB_PRIVACY_POOLS_V2.fallbackAspPublicKey,
-      aspPublicKeySource: aspKeyResp?.publicKey ? `${OXBOW_ASP_API}/public-key (live)` : "fallback-verified",
+      aspPublicKey: validLiveKey ? liveKey : BNB_PRIVACY_POOLS_V2.fallbackAspPublicKey,
+      aspPublicKeySource: validLiveKey ? `${OXBOW_ASP_API}/public-key (live)` : "fallback-verified",
     },
     nativeBnbConfig: {
       asset: NATIVE_BNB_ASSET,
@@ -94,7 +109,7 @@ async function fetchLiveSnapshot() {
 
 /**
  * Coalesced, cached read of live BSC Mainnet 0xbow Privacy Pools v2 state.
- * Never leaks RPC URLs and never stalls concurrent callers on RPC outage.
+ * Never leaks RPC URLs or API keys in responses, and never stalls concurrent callers on RPC outage.
  */
 export async function getLiveBnbProofSnapshot() {
   const now = Date.now();
@@ -111,13 +126,17 @@ export async function getLiveBnbProofSnapshot() {
       return snap;
     })
     .catch((err) => {
+      // Strictly redact error message so RPC URLs / query API keys are never exposed
+      const safeError = err?.name && err.name !== "Error" ? `${err.name}: BSC RPC unavailable` : "BSC RPC unavailable";
       const degraded = {
         live: false,
         fetchedAt: new Date().toISOString(),
         chainId: 56,
         chainName: BNB_PRIVACY_POOLS_V2.chainName,
-        error: err?.shortMessage || err?.message || "BSC RPC unavailable",
+        error: safeError,
         contracts: BNB_PRIVACY_POOLS_V2.contracts,
+        liveQueriedContracts: ["Entrypoint", "ASPRegistry", "PoolVault"],
+        staticReferenceContracts: ["AccessRouter", "PrivacyPoolRelay", "RelaySwaps", "ERC5564Announcer"],
         aspRegistry: {
           latestRoot: null,
           ipfsCID: null,

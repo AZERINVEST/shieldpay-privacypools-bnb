@@ -6,8 +6,10 @@ import {
   PoseidonHashService,
   MerkleService,
   CryptoService,
+  NoteComputationService,
+  EvmAddressFieldConverter,
+  TokenIdFieldSchema,
   ENTRYPOINT_DEPOSIT_ABI,
-  BN254_SCALAR_MODULUS,
 } from "@0xbow/privacy-pools-v2-sdk";
 import {
   SCHEME_CANONICAL,
@@ -20,18 +22,49 @@ import {
   deriveStealthPrivateKey,
 } from "@0xbow/privacy-pools-v2-sdk/stealth";
 import { MAX_BATCH, computeBatchFees } from "@0xbow/privacy-pools-v2-sdk/batch-fee";
-import { BNB_PRIVACY_POOLS_V2, NATIVE_BNB_ASSET } from "./bnbConfig.mjs";
+import { BNB_PRIVACY_POOLS_V2, NATIVE_BNB_ASSET, isValidX25519PublicKey } from "./bnbConfig.mjs";
 
 const MAX_RUNS = 120;
+const MAX_NOTES_PER_RUN = 40;
+const MAX_BATCHES_PER_RUN = 20;
+const MAX_RAGEQUITS_PER_RUN = 20;
+
 const RELAY_GAS_COST_WEI = 500_000_000_000_000n; // 0.0005 BNB single-tx relay cost
 const RELAY_FEE_BPS = 30n; // 0.30% proportional fee
-const DEFAULT_MIN_DEPOSIT_WEI = 20_000_000_000_000_000n; // 0.02 BNB (matches live BSC Entrypoint)
-const DEFAULT_MAX_RELAY_FEE_WEI = 2_000_000_000_000_000_000n; // 2.0 BNB (matches live BSC Entrypoint)
-const POOL_SCOPE_FIELD = "0x3838562070726976616379706f6f6c737632"; // deterministic BN254 scope tag for BSC v2 demo
+const DEFAULT_MIN_DEPOSIT_WEI = 20_000_000_000_000_000n; // 0.02 BNB
+const DEFAULT_MAX_RELAY_FEE_WEI = 2_000_000_000_000_000_000n; // 2.0 BNB
+const MAX_DEMO_AMOUNT_WEI = 1_000_000_000_000_000_000_000n; // 1000 BNB cap
 
-function randomFieldHex() {
-  const raw = BigInt(`0x${crypto.randomBytes(31).toString("hex")}`) % BN254_SCALAR_MODULUS;
-  return toHex(raw === 0n ? 1n : raw);
+const DECIMAL_RE = /^\d+(?:\.\d{1,18})?$/;
+
+/**
+ * Strict BNB decimal parser: rejects scientific notation (1e-7), booleans, arrays,
+ * leading/trailing whitespace, negatives, >18 decimals, or >1000 BNB.
+ */
+export function parseStrictBnbAmount(raw) {
+  let str;
+  if (typeof raw === "string") {
+    str = raw;
+  } else if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    // Reject scientific notation or sub-wei precision; convert cleanly
+    str = raw.toFixed(18).replace(/\.?0+$/, "");
+    if (!str || str === "0") throw new Error("InvalidAmount");
+  } else {
+    throw new Error("InvalidAmount");
+  }
+  if (!DECIMAL_RE.test(str)) {
+    throw new Error("InvalidAmount");
+  }
+  let wei;
+  try {
+    wei = parseEther(str);
+  } catch {
+    throw new Error("InvalidAmount");
+  }
+  if (wei <= 0n || wei > MAX_DEMO_AMOUNT_WEI) {
+    throw new Error("InvalidAmount");
+  }
+  return wei;
 }
 
 function createRecipientWallet(role, label) {
@@ -48,8 +81,8 @@ function createRecipientWallet(role, label) {
       spendingPubKey,
       viewingPubKey,
     },
-    // Private keys stay server-side in demo memory ONLY to run the recipient-side scan proof;
-    // NEVER serialized into any API response.
+    // Private keys stay server-side in ephemeral demo session memory ONLY to run the recipient-side
+    // scan/recovery verification; NEVER serialized into any API response.
     _priv: {
       spendingPrivateKey: toHex(spendPriv),
       viewingPrivateKey: toHex(viewPriv),
@@ -61,16 +94,51 @@ export class ShieldPayEngine {
   constructor() {
     this.hashService = new PoseidonHashService();
     this.cryptoService = new CryptoService();
+    this.addressConverter = new EvmAddressFieldConverter();
     this.merkleService = null;
+    this.noteService = null;
     this.ready = false;
+    this._initPromise = null;
     this.runs = new Map();
+    this._runLocks = new Map();
   }
 
   async init() {
     if (this.ready) return;
-    await this.hashService.initialize();
-    this.merkleService = new MerkleService({ hashService: this.hashService });
-    this.ready = true;
+    if (this._initPromise) return this._initPromise;
+    this._initPromise = (async () => {
+      await this.hashService.initialize();
+      this.merkleService = new MerkleService({ hashService: this.hashService });
+      this.noteService = new NoteComputationService({
+        hashService: this.hashService,
+        cryptoService: this.cryptoService,
+        tokenIdFieldSchema: TokenIdFieldSchema,
+      });
+      this.ready = true;
+    })().finally(() => {
+      this._initPromise = null;
+    });
+    return this._initPromise;
+  }
+
+  /** Serializes all state mutations for a given runId to prevent async race conditions. */
+  async _withRunLock(runId, fn) {
+    const prev = this._runLocks.get(runId) || Promise.resolve();
+    let release;
+    const gate = new Promise((r) => {
+      release = r;
+    });
+    const tail = prev.then(() => gate);
+    this._runLocks.set(runId, tail);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this._runLocks.get(runId) === tail) {
+        this._runLocks.delete(runId);
+      }
+    }
   }
 
   _evictIfNeeded() {
@@ -78,12 +146,14 @@ export class ShieldPayEngine {
       const oldestKey = this.runs.keys().next().value;
       if (oldestKey === undefined) break;
       this.runs.delete(oldestKey);
+      this._runLocks.delete(oldestKey);
     }
   }
 
   createRun() {
     this._evictIfNeeded();
     const runId = `sp_${crypto.randomBytes(6).toString("hex")}`;
+    const treasuryViewingKeyPair = this.cryptoService.generateEphemeralKeyPair();
     const recipients = [
       createRecipientWallet("Core Solidity Dev", "Alice (Audits & Contracts)"),
       createRecipientWallet("AI Agent Infra", "Sentinel-04 (Autonomous Ops)"),
@@ -93,6 +163,8 @@ export class ShieldPayEngine {
       runId,
       createdAt: new Date().toISOString(),
       treasuryDepositor: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
+      treasuryViewingPubKey: treasuryViewingKeyPair.publicKey,
+      nextNoteSeq: 1,
       shieldedNotes: [],
       blockedNotes: [],
       stateLeaves: [],
@@ -110,6 +182,7 @@ export class ShieldPayEngine {
 
   deleteRun(runId) {
     this.runs.delete(runId);
+    this._runLocks.delete(runId);
   }
 
   _getRun(runId) {
@@ -119,279 +192,353 @@ export class ShieldPayEngine {
   }
 
   /**
-   * Step 1: Real BN254 Poseidon note commitment + LeanIMT state insertion +
-   * X25519 ASP key-agreement encryption + live BSC Entrypoint deposit calldata.
+   * Step 1: Official Privacy Pools v2 NoteComputationService commitments +
+   * XChaCha20-Poly1305 AEAD ASP ciphertext (0xbow wire format) +
+   * RLP v2 encrypted NoteData + LeanIMT Merkle proof verification.
    */
-  async shieldDeposit(runId, { amountBnb, aspPublicKey, isFlaggedSource = false }) {
+  async shieldDeposit(runId, { amountBnb, aspPublicKey, liveNativeConfig = null, isFlaggedSource = false }) {
     await this.init();
-    const run = this._getRun(runId);
+    return this._withRunLock(runId, async () => {
+      const run = this._getRun(runId);
+      if (run.shieldedNotes.length + run.blockedNotes.length >= MAX_NOTES_PER_RUN) {
+        throw new Error("SessionNoteLimitReached");
+      }
 
-    const parsedNum = Number(amountBnb);
-    if (!Number.isFinite(parsedNum) || parsedNum <= 0 || parsedNum > 1000) {
-      throw new Error("InvalidAmount");
-    }
-    const amountWei = parseEther(String(amountBnb));
-    if (amountWei < DEFAULT_MIN_DEPOSIT_WEI) {
-      throw new Error("BelowMinDeposit");
-    }
+      if (liveNativeConfig && liveNativeConfig.enabled === false) {
+        throw new Error("AssetNotEnabled");
+      }
 
-    const nullifier = randomFieldHex();
-    const secret = randomFieldHex();
-    const nonce = toHex(BigInt(run.shieldedNotes.length + run.blockedNotes.length + 1));
+      const amountWei = parseStrictBnbAmount(amountBnb);
+      const minDepositWei = liveNativeConfig?.minAmountWei
+        ? BigInt(liveNativeConfig.minAmountWei)
+        : DEFAULT_MIN_DEPOSIT_WEI;
+      if (amountWei < minDepositWei) {
+        throw new Error("BelowMinDeposit");
+      }
 
-    // Real Privacy Pools v2 Poseidon commitments over BN254
-    const precommitment = this.hashService.hash([nullifier, secret]);
-    const label = this.hashService.hash([POOL_SCOPE_FIELD, nonce]);
-    const commitment = this.hashService.hash([toHex(amountWei), label, precommitment]);
-    const nullifierHash = this.hashService.hash([nullifier]);
+      const valueHex = toHex(amountWei);
+      const ownerAddressField = this.addressConverter.toField(run.treasuryDepositor);
+      const tokenIdField = this.addressConverter.toField(NATIVE_BNB_ASSET);
 
-    // Real X25519 ephemeral ECDH against 0xbow's live ASP public key
-    const ephAsp = this.cryptoService.generateEphemeralKeyPair();
-    const aspKey = aspPublicKey || BNB_PRIVACY_POOLS_V2.fallbackAspPublicKey;
-    const sharedSecret = this.cryptoService.ecdh(ephAsp.privateKey, aspKey);
-    const aspNoteTag = `0x${crypto
-      .createHash("sha256")
-      .update(`${sharedSecret}:${label}:${amountWei.toString()}`)
-      .digest("hex")}`;
+      // Official Privacy Pools v2 CSPRNG noteSecret & depositSecret (non-enumerable labels)
+      const noteSecret = this.cryptoService.generateSecret();
+      const depositSecret = this.cryptoService.generateSecret();
 
-    // Real LeanIMT state tree update & Merkle inclusion proof verification
-    run.stateLeaves.push(commitment);
-    const stateTree = this.merkleService.generateTree(run.stateLeaves);
-    const stateProof = await this.merkleService.generateMerkleProof(run.stateLeaves, commitment);
-    const stateProofValid = await this.merkleService.verifyMerkleProof(stateProof);
-    run.stateRoot = stateTree.root;
+      // Official Privacy Pools v2 NoteComputationService formulas
+      const noteAddressHash = this.noteService.computeNoteAddressHash(ownerAddressField, noteSecret);
+      const precommitment = this.noteService.computePrecommitment(noteAddressHash, tokenIdField, valueHex);
+      const label = this.noteService.computeLabel(precommitment, depositSecret);
+      const commitment = this.noteService.computeFullCommitment({
+        noteAddressHash,
+        tokenId: tokenIdField,
+        value: valueHex,
+        label,
+      });
 
-    // Real Entrypoint v2 deposit(_proof, _noteData, _aspCiphertext) calldata encoding
-    const aspCiphertext = `0x${Buffer.from(`${ephAsp.publicKey}:${aspNoteTag}`, "utf8").toString("hex")}`;
-    const depositCalldata = encodeFunctionData({
-      abi: ENTRYPOINT_DEPOSIT_ABI,
-      functionName: "deposit",
-      args: [
-        {
-          pA: [0n, 0n],
-          pB: [[0n, 0n], [0n, 0n]],
-          pC: [0n, 0n],
-          pubSignals: [BigInt(commitment), BigInt(label), amountWei, BigInt(precommitment)],
+      // Official Privacy Pools v2 XChaCha20-Poly1305 AEAD ASP ciphertext (compatible with decodeASPCipherText)
+      const validatedAspKey = isValidX25519PublicKey(aspPublicKey)
+        ? aspPublicKey
+        : BNB_PRIVACY_POOLS_V2.fallbackAspPublicKey;
+      const aspEph = this.cryptoService.generateEphemeralKeyPair();
+      const aspSharedSecret = this.cryptoService.ecdh(aspEph.privateKey, validatedAspKey);
+      const aspPlaintext = new TextEncoder().encode(
+        JSON.stringify({ noteAddressHash, tokenId: tokenIdField, value: valueHex })
+      );
+      const aspEncrypted = this.cryptoService.encrypt(aspPlaintext, aspSharedSecret);
+      const aspCiphertext = `0x${aspEph.publicKey.slice(2)}${aspEncrypted.slice(2)}`;
+
+      // Official Privacy Pools v2 RLP + AEAD NoteData (separate ephemeral keypair from ASP)
+      const noteData = this.noteService.generateNoteData(
+        { noteSecret, value: valueHex, tokenId: tokenIdField, label },
+        run.treasuryViewingPubKey
+      );
+
+      // Build & verify LeanIMT state tree without mutating state until verified
+      const nextLeaves = [...run.stateLeaves, commitment];
+      const stateTree = this.merkleService.generateTree(nextLeaves);
+      const leafIndex = nextLeaves.length - 1;
+      const rawProof = stateTree.generateProof(leafIndex);
+      const stateProof = {
+        root: stateTree.root,
+        leaf: commitment,
+        index: rawProof.index,
+        siblings: rawProof.siblings,
+      };
+      const stateProofVerified = await this.merkleService.verifyMerkleProof(stateProof);
+      if (!stateProofVerified) {
+        throw new Error("MerkleProofVerificationFailed");
+      }
+
+      // Entrypoint v2 deposit() ABI encoding preview (placeholder Groth16 proof — non-broadcastable in zero-gas demo)
+      const depositCalldata = encodeFunctionData({
+        abi: ENTRYPOINT_DEPOSIT_ABI,
+        functionName: "deposit",
+        args: [
+          {
+            pA: [0n, 0n],
+            pB: [
+              [0n, 0n],
+              [0n, 0n],
+            ],
+            pC: [0n, 0n],
+            pubSignals: [BigInt(commitment), BigInt(label), amountWei, BigInt(precommitment)],
+          },
+          {
+            hint: noteData.hint,
+            data: noteData.data,
+          },
+          aspCiphertext,
+        ],
+      });
+
+      const noteSeq = run.nextNoteSeq++;
+      const noteRecord = {
+        noteId: `note_${noteSeq}`,
+        amountWei: amountWei.toString(),
+        amountBnb: formatEther(amountWei),
+        remainingWei: amountWei.toString(),
+        remainingBnb: formatEther(amountWei),
+        noteAddressHash,
+        precommitment,
+        label,
+        commitment,
+        noteDataHint: noteData.hint,
+        aspCiphertextBytes: (aspCiphertext.length - 2) / 2,
+        aspEncryptionScheme: "X25519-ECDH + XChaCha20-Poly1305 AEAD (0xbow v2 wire format)",
+        stateLeafIndex: stateProof.index,
+        stateRoot: stateTree.root,
+        stateProofVerified,
+        aspStatus: isFlaggedSource ? "BLOCKED_BY_ASP" : "PENDING_ASP_REVIEW",
+        ragequitExecuted: false,
+        depositCall: {
+          to: BNB_PRIVACY_POOLS_V2.contracts.Entrypoint,
+          asset: NATIVE_BNB_ASSET,
+          valueWei: amountWei.toString(),
+          data: depositCalldata,
+          groth16ProofPlaceholder: true,
         },
-        {
-          hint: aspNoteTag,
-          data: aspCiphertext,
-        },
-        aspCiphertext,
-      ],
+        createdAt: new Date().toISOString(),
+      };
+
+      // Commit state atomically after all async verifications succeed
+      run.stateLeaves = nextLeaves;
+      run.stateRoot = stateTree.root;
+      if (isFlaggedSource) {
+        run.blockedNotes.push(noteRecord);
+      } else {
+        run.shieldedNotes.push(noteRecord);
+      }
+
+      return {
+        note: noteRecord,
+        state: this.getPublicState(runId),
+      };
     });
-
-    const noteRecord = {
-      noteId: `note_${run.shieldedNotes.length + run.blockedNotes.length + 1}`,
-      amountWei: amountWei.toString(),
-      amountBnb: formatEther(amountWei),
-      remainingWei: amountWei.toString(),
-      remainingBnb: formatEther(amountWei),
-      label,
-      precommitment,
-      commitment,
-      nullifierHash,
-      aspEphemeralPubKey: ephAsp.publicKey,
-      aspNoteTag,
-      stateLeafIndex: stateProof.index,
-      stateRoot: stateTree.root,
-      stateProofVerified: stateProofValid,
-      aspStatus: isFlaggedSource ? "BLOCKED_BY_ASP" : "PENDING_ASP_REVIEW",
-      ragequitExecuted: false,
-      depositCall: {
-        to: BNB_PRIVACY_POOLS_V2.contracts.Entrypoint,
-        asset: NATIVE_BNB_ASSET,
-        valueWei: amountWei.toString(),
-        data: depositCalldata,
-      },
-      createdAt: new Date().toISOString(),
-    };
-
-    if (isFlaggedSource) {
-      run.blockedNotes.push(noteRecord);
-    } else {
-      run.shieldedNotes.push(noteRecord);
-    }
-
-    return {
-      note: noteRecord,
-      state: this.getPublicState(runId),
-    };
   }
 
   /**
-   * Step 2: ASP Association Set inclusion proof (real LeanIMT) + Ragequit self-custodial exit.
+   * Step 2: ASP Association Set LeanIMT inclusion proof (O(N) single tree build) +
+   * optional self-custodial Ragequit on blocked notes (decoupled from clean-note approval).
    */
-  async runAspScreening(runId, { triggerRagequitOnBlocked = false } = {}) {
+  async runAspScreening(runId, { approvePendingClean = true, triggerRagequitOnBlocked = false } = {}) {
     await this.init();
-    const run = this._getRun(runId);
+    return this._withRunLock(runId, async () => {
+      const run = this._getRun(runId);
 
-    const pendingClean = run.shieldedNotes.filter((n) => n.aspStatus === "PENDING_ASP_REVIEW");
-    for (const note of pendingClean) {
-      if (!run.aspApprovedLabels.includes(note.label)) {
-        run.aspApprovedLabels.push(note.label);
-      }
-      note.aspStatus = "APPROVED_IN_ASP";
-    }
-
-    const proofs = [];
-    if (run.aspApprovedLabels.length > 0) {
-      const aspTree = this.merkleService.generateTree(run.aspApprovedLabels);
-      run.aspLocalRoot = aspTree.root;
-      for (const note of run.shieldedNotes) {
-        if (note.aspStatus === "APPROVED_IN_ASP") {
-          const proof = await this.merkleService.generateMerkleProof(run.aspApprovedLabels, note.label);
-          const valid = await this.merkleService.verifyMerkleProof(proof);
-          note.aspProofVerified = valid;
-          note.aspLeafIndex = proof.index;
-          proofs.push({
-            noteId: note.noteId,
-            label: note.label,
-            aspRoot: aspTree.root,
-            verified: valid,
-            siblingsCount: proof.siblings.length,
-          });
+      let newlyApprovedCount = 0;
+      if (approvePendingClean) {
+        const pendingClean = run.shieldedNotes.filter((n) => n.aspStatus === "PENDING_ASP_REVIEW");
+        for (const note of pendingClean) {
+          if (!run.aspApprovedLabels.includes(note.label)) {
+            run.aspApprovedLabels.push(note.label);
+          }
+          note.aspStatus = "APPROVED_IN_ASP";
+          newlyApprovedCount += 1;
         }
       }
-    }
 
-    const ragequits = [];
-    if (triggerRagequitOnBlocked) {
-      for (const blocked of run.blockedNotes) {
-        if (!blocked.ragequitExecuted) {
-          blocked.ragequitExecuted = true;
-          blocked.remainingWei = "0";
-          blocked.remainingBnb = "0";
-          const rq = {
-            noteId: blocked.noteId,
-            label: blocked.label,
-            returnedToDepositor: run.treasuryDepositor,
-            amountBnb: blocked.amountBnb,
-            reason: "Excluded from ASP Association Set; self-custodial ragequit returns funds to original depositor without relayer permission.",
-            timestamp: new Date().toISOString(),
-          };
-          run.ragequitEvents.push(rq);
-          ragequits.push(rq);
+      const proofs = [];
+      if (approvePendingClean && run.aspApprovedLabels.length > 0) {
+        // Single LeanIMT build + O(log N) proof per leaf (eliminates O(N^2) rebuilds)
+        const aspTree = this.merkleService.generateTree(run.aspApprovedLabels);
+        run.aspLocalRoot = aspTree.root;
+        for (const note of run.shieldedNotes) {
+          if (note.aspStatus === "APPROVED_IN_ASP") {
+            const idx = run.aspApprovedLabels.indexOf(note.label);
+            const rawProof = aspTree.generateProof(idx);
+            const proof = {
+              root: aspTree.root,
+              leaf: note.label,
+              index: rawProof.index,
+              siblings: rawProof.siblings,
+            };
+            const valid = await this.merkleService.verifyMerkleProof(proof);
+            note.aspProofVerified = valid;
+            note.aspLeafIndex = proof.index;
+            proofs.push({
+              noteId: note.noteId,
+              label: note.label,
+              aspRoot: aspTree.root,
+              verified: valid,
+              siblingsCount: proof.siblings.length,
+            });
+          }
         }
       }
-    }
 
-    return {
-      approvedCount: run.aspApprovedLabels.length,
-      aspLocalRoot: run.aspLocalRoot,
-      verifiedProofs: proofs,
-      blockedCount: run.blockedNotes.length,
-      ragequits,
-      state: this.getPublicState(runId),
-    };
+      const ragequits = [];
+      if (triggerRagequitOnBlocked) {
+        for (const blocked of run.blockedNotes) {
+          if (!blocked.ragequitExecuted && run.ragequitEvents.length < MAX_RAGEQUITS_PER_RUN) {
+            blocked.ragequitExecuted = true;
+            blocked.remainingWei = "0";
+            blocked.remainingBnb = "0";
+            const rq = {
+              noteId: blocked.noteId,
+              label: blocked.label,
+              returnedToDepositor: run.treasuryDepositor,
+              amountBnb: blocked.amountBnb,
+              reason:
+                "Excluded from ASP Association Set; self-custodial ragequit returns funds to original depositor without relayer permission.",
+              timestamp: new Date().toISOString(),
+            };
+            run.ragequitEvents.push(rq);
+            ragequits.push(rq);
+          }
+        }
+      }
+
+      return {
+        newlyApprovedCount,
+        approvedCount: run.aspApprovedLabels.length,
+        aspLocalRoot: run.aspLocalRoot,
+        verifiedProofs: proofs,
+        blockedCount: run.blockedNotes.length,
+        ragequits,
+        state: this.getPublicState(runId),
+      };
+    });
   }
 
   /**
    * Step 3: Batch private payroll using official:
-   * - computeBatchFees() (anti-cherry-pick per-item fee math, MAX_BATCH = 10)
+   * - computeBatchFees() (anti-cherry-pick per-item fee math, MAX_BATCH = 10, live maxRelayFee)
    * - generateEphemeralKeyPair / deriveStealthAddress / buildAnnounceCall (ERC-5564)
    */
-  async executeStealthPayroll(runId, { payouts }) {
+  async executeStealthPayroll(runId, { payouts, liveNativeConfig = null }) {
     await this.init();
-    const run = this._getRun(runId);
+    return this._withRunLock(runId, async () => {
+      const run = this._getRun(runId);
 
-    if (!Array.isArray(payouts) || payouts.length === 0) {
-      throw new Error("EmptyPayouts");
-    }
-    if (payouts.length > MAX_BATCH) {
-      throw new Error("BatchExceedsMax");
-    }
+      if (run.payrollBatches.length >= MAX_BATCHES_PER_RUN) {
+        throw new Error("SessionBatchLimitReached");
+      }
+      if (!Array.isArray(payouts) || payouts.length === 0) {
+        throw new Error("EmptyPayouts");
+      }
+      if (payouts.length > MAX_BATCH) {
+        throw new Error("BatchExceedsMax");
+      }
 
-    const approvedNotes = run.shieldedNotes.filter((n) => n.aspStatus === "APPROVED_IN_ASP" && BigInt(n.remainingWei) > 0n);
-    const totalAvailableWei = approvedNotes.reduce((acc, n) => acc + BigInt(n.remainingWei), 0n);
-    if (totalAvailableWei === 0n) {
-      throw new Error("NoApprovedShieldedFunds");
-    }
+      const approvedNotes = run.shieldedNotes.filter(
+        (n) => n.aspStatus === "APPROVED_IN_ASP" && BigInt(n.remainingWei) > 0n
+      );
+      const totalAvailableWei = approvedNotes.reduce((acc, n) => acc + BigInt(n.remainingWei), 0n);
+      if (totalAvailableWei === 0n) {
+        throw new Error("NoApprovedShieldedFunds");
+      }
 
-    const parsedItems = payouts.map((p) => {
-      const rec = run.recipients.find((r) => r.id === p.recipientId);
-      if (!rec) throw new Error("UnknownRecipient");
-      const val = Number(p.amountBnb);
-      if (!Number.isFinite(val) || val <= 0 || val > 1000) throw new Error("InvalidAmount");
-      return { recipient: rec, amountWei: parseEther(String(p.amountBnb)) };
-    });
+      const parsedItems = payouts.map((p) => {
+        if (!p || typeof p !== "object" || typeof p.recipientId !== "string") {
+          throw new Error("UnknownRecipient");
+        }
+        const rec = run.recipients.find((r) => r.id === p.recipientId);
+        if (!rec) throw new Error("UnknownRecipient");
+        const amountWei = parseStrictBnbAmount(p.amountBnb);
+        return { recipient: rec, amountWei };
+      });
 
-    const amountOuts = parsedItems.map((i) => i.amountWei);
-    const totalOutWei = amountOuts.reduce((a, b) => a + b, 0n);
-    if (totalOutWei > totalAvailableWei) {
-      throw new Error("InsufficientShieldedBalance");
-    }
+      const amountOuts = parsedItems.map((i) => i.amountWei);
+      const totalOutWei = amountOuts.reduce((a, b) => a + b, 0n);
+      if (totalOutWei > totalAvailableWei) {
+        throw new Error("InsufficientShieldedBalance");
+      }
 
-    // Official anti-cherry-pick batch relay fee math from @0xbow/privacy-pools-v2-sdk/batch-fee
-    const itemFees = computeBatchFees({
-      relayCost: RELAY_GAS_COST_WEI,
-      feeBps: RELAY_FEE_BPS,
-      flatFee: 0n,
-      maxRelayFee: DEFAULT_MAX_RELAY_FEE_WEI,
-      amountOuts,
-    });
-    const totalFeeWei = itemFees.reduce((a, b) => a + b, 0n);
+      const maxRelayFeeWei = liveNativeConfig?.maxRelayFeeWei
+        ? BigInt(liveNativeConfig.maxRelayFeeWei)
+        : DEFAULT_MAX_RELAY_FEE_WEI;
 
-    // Deduct from approved shielded notes FIFO
-    let toDeduct = totalOutWei;
-    for (const note of approvedNotes) {
-      if (toDeduct === 0n) break;
-      const avail = BigInt(note.remainingWei);
-      const take = avail >= toDeduct ? toDeduct : avail;
-      note.remainingWei = (avail - take).toString();
-      note.remainingBnb = formatEther(avail - take);
-      toDeduct -= take;
-    }
+      // Official anti-cherry-pick batch relay fee math from @0xbow/privacy-pools-v2-sdk/batch-fee
+      const itemFees = computeBatchFees({
+        relayCost: RELAY_GAS_COST_WEI,
+        feeBps: RELAY_FEE_BPS,
+        flatFee: 0n,
+        maxRelayFee: maxRelayFeeWei,
+        amountOuts,
+      });
+      const totalFeeWei = itemFees.reduce((a, b) => a + b, 0n);
 
-    const batchId = `batch_${run.payrollBatches.length + 1}_${crypto.randomBytes(3).toString("hex")}`;
-    const items = parsedItems.map((item, idx) => {
-      const feeWei = itemFees[idx];
-      const netWei = item.amountWei - feeWei;
+      // Deduct from approved shielded notes FIFO
+      let toDeduct = totalOutWei;
+      for (const note of approvedNotes) {
+        if (toDeduct === 0n) break;
+        const avail = BigInt(note.remainingWei);
+        const take = avail >= toDeduct ? toDeduct : avail;
+        note.remainingWei = (avail - take).toString();
+        note.remainingBnb = formatEther(avail - take);
+        toDeduct -= take;
+      }
 
-      // Official ERC-5564 stealth address derivation via CSPRNG ephemeral key
-      const eph = generateEphemeralKeyPair(SCHEME_CANONICAL);
-      const deriv = deriveStealthAddress(item.recipient.metaAddress, eph, SCHEME_CANONICAL);
-      const annFields = toStealthAnnouncementFields(deriv);
-      const announcement = {
-        ...deriv.announcement,
-        caller: BNB_PRIVACY_POOLS_V2.contracts.PrivacyPoolRelay,
-        metadata: annFields.metadata,
+      const batchId = `batch_${run.payrollBatches.length + 1}_${crypto.randomBytes(3).toString("hex")}`;
+      const items = parsedItems.map((item, idx) => {
+        const feeWei = itemFees[idx];
+        const netWei = item.amountWei - feeWei;
+
+        // Official ERC-5564 stealth address derivation via CSPRNG ephemeral key
+        const eph = generateEphemeralKeyPair(SCHEME_CANONICAL);
+        const deriv = deriveStealthAddress(item.recipient.metaAddress, eph, SCHEME_CANONICAL);
+        const annFields = toStealthAnnouncementFields(deriv);
+        const announcement = {
+          ...deriv.announcement,
+          caller: BNB_PRIVACY_POOLS_V2.contracts.PrivacyPoolRelay,
+          metadata: annFields.metadata,
+        };
+        const announceCall = buildAnnounceCall(deriv.announcement, CANONICAL_ANNOUNCER_ADDRESS);
+
+        return {
+          recipientId: item.recipient.id,
+          recipientLabel: item.recipient.label,
+          recipientRole: item.recipient.role,
+          grossBnb: formatEther(item.amountWei),
+          relayFeeBnb: formatEther(feeWei),
+          netBnb: formatEther(netWei),
+          stealthAddress: deriv.stealthAddress,
+          viewTag: annFields.metadata,
+          announcement,
+          announceCall: {
+            to: announceCall.to,
+            data: announceCall.data,
+            selector: announceCall.data.slice(0, 10),
+          },
+        };
+      });
+
+      const batch = {
+        batchId,
+        executedAt: new Date().toISOString(),
+        maxBatchLimit: MAX_BATCH,
+        itemCount: items.length,
+        totalGrossBnb: formatEther(totalOutWei),
+        totalRelayFeeBnb: formatEther(totalFeeWei),
+        totalNetBnb: formatEther(totalOutWei - totalFeeWei),
+        aspRootUsed: run.aspLocalRoot,
+        stateRootUsed: run.stateRoot,
+        items,
       };
-      const announceCall = buildAnnounceCall(deriv.announcement, CANONICAL_ANNOUNCER_ADDRESS);
 
-      return {
-        recipientId: item.recipient.id,
-        recipientLabel: item.recipient.label,
-        recipientRole: item.recipient.role,
-        grossBnb: formatEther(item.amountWei),
-        relayFeeBnb: formatEther(feeWei),
-        netBnb: formatEther(netWei),
-        stealthAddress: deriv.stealthAddress,
-        viewTag: annFields.metadata,
-        announcement,
-        announceCall: {
-          to: announceCall.to,
-          data: announceCall.data,
-          selector: announceCall.data.slice(0, 10),
-        },
-      };
+      run.payrollBatches.push(batch);
+      return { batch, state: this.getPublicState(runId) };
     });
-
-    const batch = {
-      batchId,
-      executedAt: new Date().toISOString(),
-      maxBatchLimit: MAX_BATCH,
-      itemCount: items.length,
-      totalGrossBnb: formatEther(totalOutWei),
-      totalRelayFeeBnb: formatEther(totalFeeWei),
-      totalNetBnb: formatEther(totalOutWei - totalFeeWei),
-      aspRootUsed: run.aspLocalRoot,
-      stateRootUsed: run.stateRoot,
-      items,
-    };
-
-    run.payrollBatches.push(batch);
-    return { batch, state: this.getPublicState(runId) };
   }
 
   /**
@@ -399,6 +546,7 @@ export class ShieldPayEngine {
    * Proves ONLY the intended recipient can detect & spend the stealth payout (never leaks private keys!).
    */
   scanRecipientAnnouncements(runId, { recipientId }) {
+    if (typeof recipientId !== "string") throw new Error("UnknownRecipient");
     const run = this._getRun(runId);
     const recipient = run.recipients.find((r) => r.id === recipientId);
     if (!recipient) throw new Error("UnknownRecipient");
@@ -487,7 +635,6 @@ export class ShieldPayEngine {
         stateLeavesCount: run.stateLeaves.length,
         aspApprovedCount: run.aspApprovedLabels.length,
       },
-      // Strip private keys strictly from public recipient view
       recipients: run.recipients.map((r) => ({
         id: r.id,
         role: r.role,
