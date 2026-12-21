@@ -27,11 +27,12 @@ import { BNB_PRIVACY_POOLS_V2, NATIVE_BNB_ASSET, isValidX25519PublicKey } from "
 const MAX_RUNS = 120;
 const MAX_NOTES_PER_RUN = 40;
 const MAX_BATCHES_PER_RUN = 20;
-const MAX_RAGEQUITS_PER_RUN = 20;
+const MAX_RAGEQUITS_PER_RUN = MAX_NOTES_PER_RUN;
 
 const RELAY_GAS_COST_WEI = 500_000_000_000_000n; // 0.0005 BNB single-tx relay cost
 const RELAY_FEE_BPS = 30n; // 0.30% proportional fee
 const DEFAULT_MIN_DEPOSIT_WEI = 20_000_000_000_000_000n; // 0.02 BNB
+const MIN_PAYOUT_WEI = 20_000_000_000_000_000n; // 0.02 BNB minimum payout (prevents fee-eaten dust)
 const DEFAULT_MAX_RELAY_FEE_WEI = 2_000_000_000_000_000_000n; // 2.0 BNB
 const MAX_DEMO_AMOUNT_WEI = 1_000_000_000_000_000_000_000n; // 1000 BNB cap
 
@@ -40,15 +41,14 @@ const DECIMAL_RE = /^\d+(?:\.\d{1,18})?$/;
 /**
  * Strict BNB decimal parser: rejects scientific notation (1e-7), booleans, arrays,
  * leading/trailing whitespace, negatives, >18 decimals, or >1000 BNB.
+ * Uses String(raw) for numbers (never .toFixed(18)) so 0.1 parses to exact 100000000000000000n wei.
  */
 export function parseStrictBnbAmount(raw) {
   let str;
   if (typeof raw === "string") {
     str = raw;
   } else if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
-    // Reject scientific notation or sub-wei precision; convert cleanly
-    str = raw.toFixed(18).replace(/\.?0+$/, "");
-    if (!str || str === "0") throw new Error("InvalidAmount");
+    str = String(raw);
   } else {
     throw new Error("InvalidAmount");
   }
@@ -164,6 +164,8 @@ export class ShieldPayEngine {
       createdAt: new Date().toISOString(),
       treasuryDepositor: "0x71C7656EC7ab88b098defB751B7401B5f6d8976F",
       treasuryViewingPubKey: treasuryViewingKeyPair.publicKey,
+      // Kept strictly in ephemeral demo session memory so NoteData remains decryptable; never serialized.
+      _treasuryViewingPrivKey: treasuryViewingKeyPair.privateKey,
       nextNoteSeq: 1,
       shieldedNotes: [],
       blockedNotes: [],
@@ -196,7 +198,7 @@ export class ShieldPayEngine {
    * XChaCha20-Poly1305 AEAD ASP ciphertext (0xbow wire format) +
    * RLP v2 encrypted NoteData + LeanIMT Merkle proof verification.
    */
-  async shieldDeposit(runId, { amountBnb, aspPublicKey, liveNativeConfig = null, isFlaggedSource = false }) {
+  async shieldDeposit(runId, { amountBnb, aspPublicKey, liveNativeConfig = null, rpcLive = false, isFlaggedSource = false }) {
     await this.init();
     return this._withRunLock(runId, async () => {
       const run = this._getRun(runId);
@@ -215,6 +217,9 @@ export class ShieldPayEngine {
       if (amountWei < minDepositWei) {
         throw new Error("BelowMinDeposit");
       }
+      const vettingFeeBps = liveNativeConfig?.vettingFeeBps ? BigInt(liveNativeConfig.vettingFeeBps) : 0n;
+      const vettingFeeWei = (amountWei * vettingFeeBps) / 10_000n;
+      const totalDepositValueWei = amountWei + vettingFeeWei;
 
       const valueHex = toHex(amountWei);
       const ownerAddressField = this.addressConverter.toField(run.treasuryDepositor);
@@ -235,14 +240,20 @@ export class ShieldPayEngine {
         label,
       });
 
-      // Official Privacy Pools v2 XChaCha20-Poly1305 AEAD ASP ciphertext (compatible with decodeASPCipherText)
+      // Official Privacy Pools v2 XChaCha20-Poly1305 AEAD ASP ciphertext (100% compatible with decodeASPCipherText)
       const validatedAspKey = isValidX25519PublicKey(aspPublicKey)
         ? aspPublicKey
         : BNB_PRIVACY_POOLS_V2.fallbackAspPublicKey;
       const aspEph = this.cryptoService.generateEphemeralKeyPair();
       const aspSharedSecret = this.cryptoService.ecdh(aspEph.privateKey, validatedAspKey);
       const aspPlaintext = new TextEncoder().encode(
-        JSON.stringify({ noteAddressHash, tokenId: tokenIdField, value: valueHex })
+        JSON.stringify({
+          noteAddressHash,
+          tokenId: tokenIdField,
+          value: valueHex,
+          depositSecret,
+          metadata: "0x0",
+        })
       );
       const aspEncrypted = this.cryptoService.encrypt(aspPlaintext, aspSharedSecret);
       const aspCiphertext = `0x${aspEph.publicKey.slice(2)}${aspEncrypted.slice(2)}`;
@@ -313,7 +324,11 @@ export class ShieldPayEngine {
         depositCall: {
           to: BNB_PRIVACY_POOLS_V2.contracts.Entrypoint,
           asset: NATIVE_BNB_ASSET,
-          valueWei: amountWei.toString(),
+          netNoteWei: amountWei.toString(),
+          vettingFeeBps: vettingFeeBps.toString(),
+          vettingFeeWei: vettingFeeWei.toString(),
+          valueWei: totalDepositValueWei.toString(),
+          configSource: rpcLive ? "live-bsc-rpc" : "fallback-verified",
           data: depositCalldata,
           groth16ProofPlaceholder: true,
         },
@@ -455,6 +470,7 @@ export class ShieldPayEngine {
         const rec = run.recipients.find((r) => r.id === p.recipientId);
         if (!rec) throw new Error("UnknownRecipient");
         const amountWei = parseStrictBnbAmount(p.amountBnb);
+        if (amountWei < MIN_PAYOUT_WEI) throw new Error("BelowMinPayout");
         return { recipient: rec, amountWei };
       });
 

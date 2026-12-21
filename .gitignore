@@ -4,3 +4,5 @@ node_modules/
 *.mp4
 *.mp3
 *.png
+EXTERNAL_AUDIT_PROMPT.md
+

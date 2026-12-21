@@ -80,20 +80,30 @@ test("3. Strict input validation: scientific notation, infeasible batch fee, nul
   await engine.init();
   const run = engine.createRun();
 
-  for (const bad of ["1e-7", "1e-20", " 1.5 ", "0x1", "-1", "0", true, [1], null, "0.0000000000000000001"]) {
+  for (const bad of ["1e-7", "1e-20", 1e-7, " 1.5 ", "0x1", "-1", "0", true, [1], null, "0.0000000000000000001"]) {
     assert.throws(() => parseStrictBnbAmount(bad), /InvalidAmount/);
   }
   assert.equal(parseStrictBnbAmount("0.02"), 20_000_000_000_000_000n);
-  assert.equal(parseStrictBnbAmount(0.0000001), 100_000_000_000n);
+  assert.equal(parseStrictBnbAmount(0.1), 100_000_000_000_000_000n, "0.1 must parse to exact 0.1 ETH without float drift");
+
+  // Verify vettingFeeBps is applied to depositCall.valueWei
+  const withFee = await engine.shieldDeposit(run.runId, {
+    amountBnb: "1.0",
+    liveNativeConfig: { enabled: true, minAmountWei: "20000000000000000", vettingFeeBps: "50", maxRelayFeeWei: "2000000000000000000" },
+    rpcLive: true,
+  });
+  assert.equal(withFee.note.depositCall.vettingFeeWei, "5000000000000000");
+  assert.equal(withFee.note.depositCall.valueWei, "1005000000000000000");
+  assert.equal(withFee.note.depositCall.configSource, "live-bsc-rpc");
 
   await assert.rejects(() => engine.shieldDeposit(run.runId, { amountBnb: "0.005" }), /BelowMinDeposit/);
   await engine.shieldDeposit(run.runId, { amountBnb: "2.0" });
   await engine.runAspScreening(run.runId);
 
-  // Infeasible batch fee (0.0001 BNB < 0.0005 BNB relay gas cost)
+  // Dust payout (<0.02 BNB) rejected cleanly before fee erosion
   await assert.rejects(
-    () => engine.executeStealthPayroll(run.runId, { payouts: [{ recipientId: run.recipients[0].id, amountBnb: "0.0001" }] }),
-    (err) => err.name === "InfeasibleBatchFee"
+    () => engine.executeStealthPayroll(run.runId, { payouts: [{ recipientId: run.recipients[0].id, amountBnb: "0.0006" }] }),
+    /BelowMinPayout/
   );
 
   // Null payout entry

@@ -1,4 +1,4 @@
-# ShieldPay v1.1 — Private DAO & AI-Agent Payroll on BNB Chain
+# ShieldPay v1.2 — Private DAO & AI-Agent Payroll on BNB Chain
 
 > **BNB Chain Privacy Hackathon — Privacy Pools v2 Track (`$2,500`, powered by 0xbow)**  
 > Compliant shielded payroll & contributor payouts on BNB Smart Chain using the official `@0xbow/privacy-pools-v2-sdk@1.1.0`.
@@ -35,8 +35,8 @@ On-chain DAOs, startups, and autonomous AI-agent treasuries on BNB Chain face a 
   - **ERC-5564 Canonical Announcer:** `0x55649e01b5df198d18d95b5cc5051630cfd45564`
 
 ## Honest Disclosure (Real vs. Simulated)
-- **Live on-chain & real SDK cryptography:** BSC Mainnet `ASPRegistry` root/CID reads, `Entrypoint` native BNB config reads, live 0xbow ASP X25519 public key fetch, `NoteComputationService` BN254 Poseidon hashing, XChaCha20-Poly1305 AEAD ASP encryption, RLP v2 `NoteData`, LeanIMT Merkle proofs, secp256k1 ERC-5564 stealth derivation/scanning/recovery, and `computeBatchFees()`.
-- **Simulated in zero-gas `#DEMO`:** The interactive web studio does not broadcast mainnet BNB transactions or spend user funds, and omits downloading ~150 MB Groth16 circuit artifacts. `depositCall.data` carries zeroed placeholder Groth16 proof structs (`groth16ProofPlaceholder: true`) for ABI inspection only and is not broadcastable as-is. Demo recipient keys live ephemerally in isolated session memory solely to verify `scanAnnouncement()` and `deriveStealthPrivateKey()`.
+- **Live on-chain & real SDK cryptography:** BSC Mainnet `ASPRegistry` root/CID reads, `Entrypoint` native BNB config reads (`minAmount`, `maxRelayFee`, `vettingFeeBPS`), live 0xbow ASP X25519 public key fetch, `NoteComputationService` BN254 Poseidon hashing, full-schema XChaCha20-Poly1305 AEAD ASP encryption (compatible with `decodeASPCipherText`), RLP v2 `NoteData`, LeanIMT Merkle verification, secp256k1 ERC-5564 stealth derivation/scanning/recovery, and `computeBatchFees()`.
+- **Simulated in zero-gas `#DEMO`:** The interactive web studio is a zero-gas sandbox — no mainnet BNB transactions are broadcast and no funds move on-chain. Shielded payroll withdrawals, ASP approval, and Ragequit are simulated in session state (no on-chain `relay()`, `ragequit()`, Groth16 SNARK proof, or nullifier spend). `depositCall.data` carries zeroed placeholder Groth16 proof structs (`groth16ProofPlaceholder: true`) for ABI inspection only. Demo recipient keys live ephemerally in isolated session memory solely to verify `scanAnnouncement()` and `deriveStealthPrivateKey()`.
 
 ## Quickstart & Tests
 ```bash

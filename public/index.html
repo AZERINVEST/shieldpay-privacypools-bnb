@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ShieldPay v1.1 — Private DAO &amp; Agent Payroll on BNB Chain (0xbow Privacy Pools v2)</title>
+  <title>ShieldPay v1.2 — Private DAO &amp; Agent Payroll on BNB Chain (0xbow Privacy Pools v2)</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
@@ -85,7 +85,7 @@
   <div class="wrap">
     <header>
       <div>
-        <h1>ShieldPay v1.1 — Private DAO &amp; Agent Payroll</h1>
+        <h1>ShieldPay v1.2 — Private DAO &amp; Agent Payroll</h1>
         <div class="sub">Compliant shielded payroll on BNB Smart Chain powered by official <code>@0xbow/privacy-pools-v2-sdk@1.1.0</code>: v2 <code>NoteComputationService</code> commitments, XChaCha20-Poly1305 AEAD ASP encryption, LeanIMT screening, ERC-5564 stealth payouts, and anti-cherry-pick batch relay fees.</div>
       </div>
       <div class="top-actions">
@@ -278,8 +278,13 @@
       document.getElementById("kpi-pending").textContent = `Pending ASP: ${st.balances.pendingAspBnb} BNB · Blocked: ${st.balances.blockedNotesCount}`;
       const totalPayouts = st.payrollBatches.reduce((acc, b) => acc + b.itemCount, 0);
       document.getElementById("kpi-payouts").textContent = String(totalPayouts);
-      const verifiedScans = st.scanReports.reduce((acc, r) => acc + r.matched.filter((m) => m.exactKeypairMatch).length, 0);
-      document.getElementById("kpi-scans").textContent = String(verifiedScans);
+      const uniqueVerifiedStealth = new Set();
+      for (const r of st.scanReports) {
+        for (const m of r.matched) {
+          if (m.exactKeypairMatch) uniqueVerifiedStealth.add(m.stealthAddress.toLowerCase());
+        }
+      }
+      document.getElementById("kpi-scans").textContent = String(uniqueVerifiedStealth.size);
 
       const tbody = document.getElementById("payout-inputs");
       const sel = document.getElementById("sel-recipient");
@@ -398,57 +403,66 @@
       e.target.textContent = next === "dark" ? "Light mode" : "Dark mode";
     });
 
-    document.getElementById("btn-deposit").addEventListener("click", async () => {
+    async function withActionLock(fn) {
+      setActionButtonsEnabled(false);
+      try {
+        await fn();
+      } finally {
+        setActionButtonsEnabled(true);
+      }
+    }
+
+    document.getElementById("btn-deposit").addEventListener("click", () => withActionLock(async () => {
       if (!currentState) return;
       try {
         const amountBnb = document.getElementById("inp-amount").value.trim();
         const res = await api("/api/deposit", { runId: currentState.runId, amountBnb, isFlaggedSource: false });
         renderState(res.state);
         setTrace("Step 1 · Shielded Deposit (NoteComputationService + AEAD + LeanIMT)", res.note);
-        setBanner(res.note.stateProofVerified ? "ok" : "err", `Shielded ${res.note.amountBnb} BNB · LeanIMT stateProofVerified=${res.note.stateProofVerified} · AEAD ${res.note.aspCiphertextBytes}B.`, `Note ${res.note.noteId}`);
+        setBanner(res.note.stateProofVerified ? "ok" : "err", `Simulated deposit ${res.note.amountBnb} BNB · LeanIMT stateProofVerified=${res.note.stateProofVerified} · AEAD ${res.note.aspCiphertextBytes}B (${res.note.depositCall.configSource}).`, `Note ${res.note.noteId}`);
       } catch (e) { setBanner("err", `Deposit failed: ${e.message}`); }
-    });
+    }));
 
-    document.getElementById("btn-deposit-flagged").addEventListener("click", async () => {
+    document.getElementById("btn-deposit-flagged").addEventListener("click", () => withActionLock(async () => {
       if (!currentState) return;
       try {
         const res = await api("/api/deposit", { runId: currentState.runId, amountBnb: "0.5", isFlaggedSource: true });
         renderState(res.state);
         setTrace("Flagged Source Deposit (Excluded from ASP · Ragequit Eligible)", res.note);
-        setBanner("warn", `Flagged 0.5 BNB deposit blocked by ASP Association Set. Original depositor can still recover via self-custodial Ragequit.`, `Note ${res.note.noteId}`);
+        setBanner("warn", `Flagged 0.5 BNB demo deposit blocked by ASP Association Set. Original depositor can test self-custodial Ragequit simulation.`, `Note ${res.note.noteId}`);
       } catch (e) { setBanner("err", `Flagged deposit failed: ${e.message}`); }
-    });
+    }));
 
-    document.getElementById("btn-asp").addEventListener("click", async () => {
+    document.getElementById("btn-asp").addEventListener("click", () => withActionLock(async () => {
       if (!currentState) return;
       try {
         const res = await api("/api/asp-screen", { runId: currentState.runId, approvePendingClean: true, triggerRagequitOnBlocked: false });
         renderState(res.state);
-        setTrace("Step 2 · ASP LeanIMT Inclusion Proofs", res);
+        setTrace("Step 2 · Local Session ASP LeanIMT Inclusion Proofs", res);
         if (res.verifiedProofs.length === 0) {
           setBanner("info", "No clean deposits pending ASP review. Run Step 1 (Deposit Clean Funds) first.");
         } else {
           const allValid = res.verifiedProofs.every((p) => p.verified);
-          setBanner(allValid ? "ok" : "err", `ASP approved ${res.approvedCount} clean note(s) · LeanIMT Merkle proofs verified=${allValid}.`, `Blocked: ${res.blockedCount}`);
+          setBanner(allValid ? "ok" : "err", `Session ASP approved ${res.approvedCount} clean note(s) · LeanIMT Merkle proofs verified=${allValid}.`, `Blocked: ${res.blockedCount}`);
         }
       } catch (e) { setBanner("err", `ASP screening failed: ${e.message}`); }
-    });
+    }));
 
-    document.getElementById("btn-ragequit").addEventListener("click", async () => {
+    document.getElementById("btn-ragequit").addEventListener("click", () => withActionLock(async () => {
       if (!currentState) return;
       try {
         const res = await api("/api/asp-screen", { runId: currentState.runId, approvePendingClean: false, triggerRagequitOnBlocked: true });
         renderState(res.state);
-        setTrace("Self-Custodial Ragequit Exit", res.ragequits.length ? res.ragequits : { info: "No blocked notes pending ragequit. Click 'Simulate Flagged Source' first." });
+        setTrace("Self-Custodial Ragequit Simulation (No On-Chain Tx)", res.ragequits.length ? res.ragequits : { info: "No blocked notes pending ragequit. Click 'Simulate Flagged Source' first." });
         if (res.ragequits.length) {
-          setBanner("info", `Ragequit executed: ${res.ragequits.length} blocked deposit(s) returned permissionlessly to original depositor (pending clean notes untouched).`, "Self-custodial");
+          setBanner("info", `Ragequit simulated (no on-chain tx): ${res.ragequits.length} blocked demo deposit(s) marked returned to original depositor (pending clean notes untouched).`, "Zero-gas sandbox");
         } else {
           setBanner("info", "No blocked deposits to ragequit. Click 'Simulate Flagged Source' first to test ASP exclusion.");
         }
       } catch (e) { setBanner("err", `Ragequit failed: ${e.message}`); }
-    });
+    }));
 
-    document.getElementById("btn-payroll").addEventListener("click", async () => {
+    document.getElementById("btn-payroll").addEventListener("click", () => withActionLock(async () => {
       if (!currentState) return;
       try {
         const payouts = [...document.querySelectorAll("#payout-inputs input[data-rec-id]")].map((inp) => ({
@@ -457,12 +471,12 @@
         }));
         const res = await api("/api/payroll/execute", { runId: currentState.runId, payouts });
         renderState(res.state);
-        setTrace("Step 3 · ERC-5564 Stealth Payroll + Anti-Cherry-Pick Batch Fees", res.batch);
-        setBanner("ok", `Executed batch ${res.batch.batchId}: ${res.batch.itemCount} ERC-5564 stealth payouts (${res.batch.totalNetBnb} BNB net, ${res.batch.totalRelayFeeBnb} BNB relay fee).`);
+        setTrace("Step 3 · Simulated Withdrawal + Real ERC-5564 Stealth & Batch Fees", res.batch);
+        setBanner("ok", `Simulated payroll batch ${res.batch.batchId} (no on-chain tx): ${res.batch.itemCount} real ERC-5564 stealth announcements (${res.batch.totalNetBnb} BNB net, ${res.batch.totalRelayFeeBnb} BNB relay fee).`);
       } catch (e) { setBanner("err", `Payroll failed: ${e.message}`); }
-    });
+    }));
 
-    document.getElementById("btn-scan").addEventListener("click", async () => {
+    document.getElementById("btn-scan").addEventListener("click", () => withActionLock(async () => {
       if (!currentState) return;
       try {
         const recipientId = document.getElementById("sel-recipient").value;
@@ -476,19 +490,18 @@
           setBanner(allMatch ? "ok" : "err", `${res.report.recipientLabel} matched ${res.report.matchedCount}/${res.report.totalAnnouncementsScanned} ERC-5564 announcements · exactKeypairMatch=${allMatch} (zero keys exposed).`);
         }
       } catch (e) { setBanner("err", `Scan failed: ${e.message}`); }
-    });
+    }));
 
-    document.getElementById("btn-reset").addEventListener("click", async () => {
+    document.getElementById("btn-reset").addEventListener("click", () => withActionLock(async () => {
       try {
         const res = await api("/api/session/reset", {});
         renderState(res.state);
         setTrace("Session Reset", res.state);
         setBanner("info", `Started fresh isolated session ${res.state.runId}.`);
       } catch (e) { setBanner("err", `Reset failed: ${e.message}`); }
-    });
+    }));
 
-    document.getElementById("btn-autopilot").addEventListener("click", async () => {
-      setActionButtonsEnabled(false);
+    document.getElementById("btn-autopilot").addEventListener("click", () => withActionLock(async () => {
       try {
         const reset = await api("/api/session/reset", {});
         renderState(reset.state);
@@ -504,18 +517,22 @@
         renderState(batchRes.state);
         const scanRes = await api("/api/recipient/scan", { runId: currentState.runId, recipientId: currentState.recipients[0].id });
         renderState(scanRes.state);
-        setTrace("Full 4-Step Privacy Pools v2 Flow Verified", {
+        const scanVerified = scanRes.report.matchedCount > 0 && scanRes.report.matched.every((m) => m.exactKeypairMatch);
+        setTrace("4-Step Zero-Gas Demo + Real SDK Cryptography Complete", {
           batch: batchRes.batch,
           recipientScan: scanRes.report,
           ragequits: scanRes.state.ragequitEvents,
         });
-        setBanner("ok", "Full 4-step Privacy Pools v2 payroll flow verified: NoteComputationService + AEAD deposit → ASP LeanIMT + Ragequit → 3× ERC-5564 stealth payouts → View-Tag key recovery!");
+        setBanner(
+          scanVerified ? "ok" : "err",
+          scanVerified
+            ? "4-step zero-gas demo complete: NoteComputationService + AEAD deposit → Session ASP LeanIMT + Ragequit sim → 3× ERC-5564 stealth payouts → View-Tag key recovery (exactKeypairMatch=true)!"
+            : "4-step demo completed, but stealth keypair verification did not match."
+        );
       } catch (e) {
         setBanner("err", `Autopilot failed: ${e.message}`);
-      } finally {
-        setActionButtonsEnabled(true);
       }
-    });
+    }));
 
     (async () => {
       try {

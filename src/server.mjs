@@ -20,6 +20,7 @@ const KNOWN_ERRORS = new Set([
   "RunNotFound",
   "InvalidAmount",
   "BelowMinDeposit",
+  "BelowMinPayout",
   "AssetNotEnabled",
   "AssetNotRelayable",
   "InfeasibleBatchFee",
@@ -201,22 +202,24 @@ function readJsonBody(req) {
 
 const HONEST_DISCLOSURE = Object.freeze({
   realOnChainAndSdk: [
-    "Live read-only BNB Smart Chain Mainnet (chainId 56) telemetry via official @0xbow/privacy-pools-v2-sdk@1.1.0 ASPRegistryInteractor (live ASP root + IPFS CID) and EntrypointInteractor (live PoolVault + native BNB minAmount / maxRelayFee).",
+    "Live read-only BNB Smart Chain Mainnet (chainId 56) telemetry via official @0xbow/privacy-pools-v2-sdk@1.1.0 ASPRegistryInteractor (live ASP root + IPFS CID) and EntrypointInteractor (live PoolVault + native BNB minAmount / maxRelayFee / vettingFeeBPS).",
     "Live 0xbow ASP X25519 public key fetched from https://api-v2.0xbow.io/public-key (validated 32-byte non-zero hex).",
-    "Real Privacy Pools v2 NoteComputationService formulas (computeNoteAddressHash, computePrecommitment, computeLabel with CSPRNG depositSecret, computeFullCommitment), X25519 + XChaCha20-Poly1305 AEAD ASP ciphertext (0xbow wire format), RLP v2 encrypted NoteData, and LeanIMT Merkle inclusion proof verification.",
-    "Real secp256k1 ERC-5564 stealth address derivation (CSPRNG ephemeral keys), canonical announce() calldata targeting 0x55649e01b5df198d18d95b5cc5051630cfd45564, recipient view-tag scanning, and stealth private key recovery verification via @0xbow/privacy-pools-v2-sdk/stealth.",
+    "Real Privacy Pools v2 NoteComputationService formulas (computeNoteAddressHash, computePrecommitment, computeLabel with CSPRNG depositSecret, computeFullCommitment), X25519 + XChaCha20-Poly1305 AEAD ASP ciphertext (full 0xbow decodeASPCipherText schema including depositSecret & metadata), RLP v2 encrypted NoteData, and LeanIMT Merkle inclusion verification.",
+    "Real secp256k1 ERC-5564 stealth address derivation (CSPRNG ephemeral keys), canonical announce() calldata targeting 0x55649e01b5df198d18d95b5cc5051630cfd45564, recipient view-tag scanning, and stealth private key recovery via @0xbow/privacy-pools-v2-sdk/stealth.",
     "Real anti-cherry-pick batch relay fee calculation (MAX_BATCH = 10, honoring live Entrypoint maxRelayFee) via @0xbow/privacy-pools-v2-sdk/batch-fee.",
   ],
   simulatedInDemo: [
-    "Interactive #DEMO runs a zero-gas session sandbox on the server: it generates real Poseidon/LeanIMT/AEAD/ERC-5564 proofs and ABI previews, but does NOT broadcast mainnet BNB transactions or spend user funds.",
-    "Groth16 SNARK proof generation (~150 MB IPFS circuit artifacts) is omitted in the instant web sandbox; Entrypoint depositCalldata carries zeroed placeholder Groth16 proof structs (groth16ProofPlaceholder=true) for ABI inspection only and is not broadcastable as-is.",
+    "Interactive #DEMO is a zero-gas session sandbox: no mainnet BNB transactions are broadcast and no user funds move on-chain.",
+    "Shielded withdrawals & batch payroll are simulated in session memory (deducting shielded balances while executing real computeBatchFees() and real ERC-5564 announce() calldata); no on-chain relay() withdrawal, Groth16 SNARK proof, or nullifier spend is submitted.",
+    "ASP approval & Ragequit are simulated locally on a session LeanIMT (live BSC ASP root is displayed on /proof for telemetry; Ragequit marks blocked demo notes as returned without broadcasting an on-chain ragequit transaction).",
+    "Entrypoint depositCall.data carries zeroed placeholder Groth16 proof structs (groth16ProofPlaceholder=true) for ABI inspection only and is not broadcastable as-is.",
     "Demo recipient viewing/spending keys are generated ephemerally in server session memory strictly to demonstrate scanAnnouncement() and deriveStealthPrivateKey(); in production, recipient keys stay 100% client-side in the user's wallet.",
   ],
   privacyBoundary: {
     private: [
-      "Link between treasury deposit address and contractor stealth payout addresses",
+      "Link between treasury deposit address and contractor stealth payout addresses (when settled via Privacy Pools v2 relayer in production)",
       "Individual recipient identities and meta-addresses (only one-time stealth addresses + 1-byte view tags appear in ERC-5564 announcements)",
-      "Note secrets, deposit secrets, nullifiers (never emitted at deposit time), and XChaCha20-Poly1305 encrypted ASP metadata",
+      "Note secrets, deposit secrets, and XChaCha20-Poly1305 encrypted ASP compliance metadata",
     ],
     visibleOnChain: [
       "Treasury deposit amount, token, and timestamp at Entrypoint (0xca1e...F0C3)",
@@ -241,7 +244,7 @@ export function createAppServer() {
         return sendJson(res, 200, {
           ok: true,
           service: "shieldpay-privacypools-bnb",
-          version: "1.1.0",
+          version: "1.2.0",
           sdk: "@0xbow/privacy-pools-v2-sdk@1.1.0",
           track: "BNB Privacy Hackathon — Privacy Pools v2 ($2,500)",
           chainId: BNB_PRIVACY_POOLS_V2.chainId,
@@ -254,7 +257,7 @@ export function createAppServer() {
         const snapshot = await getLiveBnbProofSnapshot();
         return sendJson(res, 200, {
           ok: true,
-          version: "1.1.0",
+          version: "1.2.0",
           sdk: "@0xbow/privacy-pools-v2-sdk@1.1.0",
           liveBnbMainnet: snapshot,
           honestDisclosure: HONEST_DISCLOSURE,
@@ -284,6 +287,7 @@ export function createAppServer() {
           amountBnb: body.amountBnb,
           aspPublicKey: snap.aspRegistry?.aspPublicKey,
           liveNativeConfig: snap.nativeBnbConfig,
+          rpcLive: Boolean(snap.live),
           isFlaggedSource: body.isFlaggedSource === true,
         });
         return sendJson(res, 200, { ok: true, ...result });
