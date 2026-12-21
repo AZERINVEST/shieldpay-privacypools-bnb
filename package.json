@@ -1,0 +1,17 @@
+{
+  "name": "shieldpay-privacypools-bnb",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "ShieldPay — Private DAO & AI-Agent Payroll on BNB Chain powered by 0xbow Privacy Pools v2 SDK",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "test": "node --test test/shieldpay.test.mjs"
+  },
+  "dependencies": {
+    "@0xbow/privacy-pools-v2-sdk": "^1.1.0",
+    "viem": "^2.45.3"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

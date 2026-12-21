@@ -1,0 +1,329 @@
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { ShieldPayEngine } from "./shieldPayEngine.mjs";
+import { getLiveBnbProofSnapshot, BNB_PRIVACY_POOLS_V2 } from "./bnbConfig.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PUBLIC_DIR = path.resolve(__dirname, "../public");
+const PORT = Number(process.env.PORT || 3000);
+const TRUST_PROXY = Boolean(process.env.RENDER) || process.env.TRUST_PROXY === "1";
+
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_SESSIONS = 100;
+const SESSION_COOKIE = "sp_sid";
+
+const KNOWN_ERRORS = new Set([
+  "RunNotFound",
+  "InvalidAmount",
+  "BelowMinDeposit",
+  "EmptyPayouts",
+  "BatchExceedsMax",
+  "NoApprovedShieldedFunds",
+  "UnknownRecipient",
+  "InsufficientShieldedBalance",
+  "NoAnnouncementsYet",
+]);
+
+const engine = new ShieldPayEngine();
+const sessionRuns = new Map(); // sid -> runId (LRU order)
+const rateBuckets = new Map(); // key -> { count, resetAt }
+
+function getClientIp(req) {
+  if (TRUST_PROXY) {
+    const xff = req.headers["x-forwarded-for"];
+    if (typeof xff === "string" && xff.trim()) {
+      const parts = xff.split(",").map((s) => s.trim()).filter(Boolean);
+      if (parts.length > 0) return parts[parts.length - 1];
+    }
+  }
+  return req.socket?.remoteAddress || "127.0.0.1";
+}
+
+function checkRateLimit(prefix, ip, limit, windowMs = 60_000) {
+  const now = Date.now();
+  const key = `${prefix}:${ip}`;
+  let b = rateBuckets.get(key);
+  if (!b || now > b.resetAt) {
+    b = { count: 0, resetAt: now + windowMs };
+    rateBuckets.set(key, b);
+  }
+  b.count += 1;
+  if (rateBuckets.size > 2000) {
+    for (const [k, v] of rateBuckets) {
+      if (now > v.resetAt) rateBuckets.delete(k);
+    }
+  }
+  return b.count <= limit;
+}
+
+function parseCookies(req) {
+  const header = req.headers.cookie || "";
+  const out = {};
+  for (const part of header.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx > 0) {
+      out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return out;
+}
+
+function touchSession(sid, runId) {
+  if (sessionRuns.has(sid)) sessionRuns.delete(sid);
+  sessionRuns.set(sid, runId);
+  while (sessionRuns.size > MAX_SESSIONS) {
+    const oldestSid = sessionRuns.keys().next().value;
+    if (oldestSid === undefined) break;
+    const oldRunId = sessionRuns.get(oldestSid);
+    sessionRuns.delete(oldestSid);
+    if (oldRunId) engine.deleteRun(oldRunId);
+  }
+}
+
+function ensureSession(req, res, { forceNewRun = false } = {}) {
+  const cookies = parseCookies(req);
+  const existingSid = cookies[SESSION_COOKIE];
+  const ip = getClientIp(req);
+
+  if (existingSid && sessionRuns.has(existingSid)) {
+    const prevRunId = sessionRuns.get(existingSid);
+    if (forceNewRun) {
+      engine.deleteRun(prevRunId);
+      const fresh = engine.createRun();
+      touchSession(existingSid, fresh.runId);
+      return { sid: existingSid, runId: fresh.runId, ok: true };
+    }
+    touchSession(existingSid, prevRunId);
+    return { sid: existingSid, runId: prevRunId, ok: true };
+  }
+
+  // Cap brand-new session creation to prevent session-table eviction DoS
+  if (!checkRateLimit("new_sid", ip, 5, 60_000)) {
+    sendJson(res, 429, { ok: false, error: "TooManyNewSessions", message: "Max 5 new demo sessions per minute per IP." });
+    return { ok: false };
+  }
+
+  const sid = crypto.randomBytes(16).toString("hex");
+  const fresh = engine.createRun();
+  touchSession(sid, fresh.runId);
+  const isHttps = req.headers["x-forwarded-proto"] === "https";
+  res.setHeader(
+    "Set-Cookie",
+    `${SESSION_COOKIE}=${sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${isHttps ? "; Secure" : ""}`
+  );
+  return { sid, runId: fresh.runId, ok: true };
+}
+
+function requireSession(req, res, bodyRunId) {
+  const cookies = parseCookies(req);
+  const sid = cookies[SESSION_COOKIE];
+  if (!sid || !sessionRuns.has(sid)) {
+    sendJson(res, 403, { ok: false, error: "SessionMismatch", message: "Initialize a demo session first via /api/session/state." });
+    return null;
+  }
+  const runId = sessionRuns.get(sid);
+  if (bodyRunId && bodyRunId !== runId) {
+    sendJson(res, 403, { ok: false, error: "SessionMismatch", message: "Run ID does not belong to your session." });
+    return null;
+  }
+  touchSession(sid, runId);
+  return { sid, runId };
+}
+
+function setSecurityHeaders(res) {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader(
+    "Content-Security-Policy",
+    "default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self';"
+  );
+}
+
+function sendJson(res, status, payload) {
+  setSecurityHeaders(res);
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+  res.end(JSON.stringify(payload));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    let tooLarge = false;
+    const chunks = [];
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        tooLarge = true;
+        chunks.length = 0;
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (tooLarge) {
+        return reject(Object.assign(new Error("PayloadTooLarge"), { status: 413 }));
+      }
+      if (chunks.length === 0) return resolve({});
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return reject(Object.assign(new Error("InvalidJsonBody"), { status: 400 }));
+        }
+        resolve(parsed);
+      } catch {
+        reject(Object.assign(new Error("InvalidJsonBody"), { status: 400 }));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+const HONEST_DISCLOSURE = Object.freeze({
+  realOnChainAndSdk: [
+    "Live read-only BNB Smart Chain Mainnet (chainId 56) telemetry via official @0xbow/privacy-pools-v2-sdk@1.1.0 ASPRegistryInteractor (live ASP root + IPFS CID) and EntrypointInteractor (live PoolVault + native BNB minAmount 0.02 BNB / maxRelayFee 2 BNB).",
+    "Live 0xbow ASP X25519 public key fetched from https://api-v2.0xbow.io/public-key.",
+    "Real BN254 Poseidon note precommitments, labels, full commitments, nullifier hashes, and LeanIMT Merkle inclusion proof verification via PoseidonHashService and MerkleService.",
+    "Real secp256k1 ERC-5564 stealth address derivation (CSPRNG ephemeral keys), canonical announce() calldata targeting 0x55649e01b5df198d18d95b5cc5051630cfd45564, recipient view-tag scanning, and stealth private key recovery verification via @0xbow/privacy-pools-v2-sdk/stealth.",
+    "Real anti-cherry-pick batch relay fee calculation (MAX_BATCH = 10) via @0xbow/privacy-pools-v2-sdk/batch-fee.",
+  ],
+  simulatedInDemo: [
+    "Interactive #DEMO runs a zero-gas session sandbox on the server: it generates real Entrypoint deposit() and ERC-5564 announce() calldata and real Poseidon/Merkle/Stealth proofs, but does NOT broadcast mainnet BNB transactions or spend user funds.",
+    "Groth16 SNARK proof generation (~150 MB IPFS circuit artifacts) is omitted in the instant web sandbox; commitment and ASP LeanIMT membership proofs are verified directly over BN254 Poseidon.",
+    "Demo recipient viewing/spending keys are generated ephemerally in server session memory strictly to demonstrate scanAnnouncement() and deriveStealthPrivateKey(); in production, recipient keys stay 100% client-side in the user's wallet.",
+  ],
+  privacyBoundary: {
+    private: [
+      "Link between treasury deposit address and contractor stealth payout addresses",
+      "Individual recipient identities and meta-addresses (only one-time stealth addresses + 1-byte view tags appear in ERC-5564 announcements)",
+      "Note nullifiers, secrets, and X25519-encrypted ASP compliance metadata",
+    ],
+    visibleOnChain: [
+      "Treasury deposit amount, token, and timestamp at Entrypoint (0xca1e...F0C3)",
+      "Withdrawal amount, one-time stealth address, relayer fee, and ERC-5564 announcement timestamp (correlating exact deposit == withdrawal amounts in the same block weakens anonymity — batching & splitting mitigates this)",
+      "Ragequit self-custodial exit links back to the original depositor address by design",
+    ],
+  },
+});
+
+export function createAppServer() {
+  return http.createServer(async (req, res) => {
+    const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    const pathname = url.pathname;
+    const ip = getClientIp(req);
+
+    if (pathname.startsWith("/api/") && !checkRateLimit("api", ip, 60, 60_000)) {
+      return sendJson(res, 429, { ok: false, error: "RateLimited", message: "Too many requests; slow down." });
+    }
+
+    try {
+      if (req.method === "GET" && pathname === "/api/health") {
+        return sendJson(res, 200, {
+          ok: true,
+          service: "shieldpay-privacypools-bnb",
+          version: "1.0.0",
+          sdk: "@0xbow/privacy-pools-v2-sdk@1.1.0",
+          track: "BNB Privacy Hackathon — Privacy Pools v2 ($2,500)",
+          chainId: BNB_PRIVACY_POOLS_V2.chainId,
+          contracts: BNB_PRIVACY_POOLS_V2.contracts,
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      if (req.method === "GET" && pathname === "/api/proof") {
+        const snapshot = await getLiveBnbProofSnapshot();
+        return sendJson(res, 200, {
+          ok: true,
+          version: "1.0.0",
+          sdk: "@0xbow/privacy-pools-v2-sdk@1.1.0",
+          liveBnbMainnet: snapshot,
+          honestDisclosure: HONEST_DISCLOSURE,
+        });
+      }
+
+      if (req.method === "GET" && pathname === "/api/session/state") {
+        const sess = ensureSession(req, res);
+        if (!sess.ok) return;
+        return sendJson(res, 200, { ok: true, state: engine.getPublicState(sess.runId) });
+      }
+
+      if (req.method === "POST" && pathname === "/api/session/reset") {
+        const sess = ensureSession(req, res, { forceNewRun: true });
+        if (!sess.ok) return;
+        return sendJson(res, 200, { ok: true, state: engine.getPublicState(sess.runId) });
+      }
+
+      if (req.method === "POST" && pathname === "/api/deposit") {
+        const body = await readJsonBody(req);
+        const sess = requireSession(req, res, body.runId);
+        if (!sess) return;
+        const snap = await getLiveBnbProofSnapshot();
+        const result = await engine.shieldDeposit(sess.runId, {
+          amountBnb: body.amountBnb,
+          aspPublicKey: snap.aspRegistry?.aspPublicKey,
+          isFlaggedSource: body.isFlaggedSource === true,
+        });
+        return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      if (req.method === "POST" && pathname === "/api/asp-screen") {
+        const body = await readJsonBody(req);
+        const sess = requireSession(req, res, body.runId);
+        if (!sess) return;
+        const result = await engine.runAspScreening(sess.runId, {
+          triggerRagequitOnBlocked: body.triggerRagequitOnBlocked === true,
+        });
+        return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      if (req.method === "POST" && pathname === "/api/payroll/execute") {
+        const body = await readJsonBody(req);
+        const sess = requireSession(req, res, body.runId);
+        if (!sess) return;
+        const result = await engine.executeStealthPayroll(sess.runId, {
+          payouts: body.payouts,
+        });
+        return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      if (req.method === "POST" && pathname === "/api/recipient/scan") {
+        const body = await readJsonBody(req);
+        const sess = requireSession(req, res, body.runId);
+        if (!sess) return;
+        const result = engine.scanRecipientAnnouncements(sess.runId, {
+          recipientId: body.recipientId,
+        });
+        return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      if (req.method === "GET" && (pathname === "/" || pathname === "/index.html" || pathname === "/proof")) {
+        const html = fs.readFileSync(path.join(PUBLIC_DIR, "index.html"), "utf8");
+        setSecurityHeaders(res);
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+        return res.end(html);
+      }
+
+      return sendJson(res, 404, { ok: false, error: "NotFound" });
+    } catch (err) {
+      if (err?.status === 413) {
+        return sendJson(res, 413, { ok: false, error: "PayloadTooLarge" });
+      }
+      if (err?.status === 400 || KNOWN_ERRORS.has(err?.message)) {
+        return sendJson(res, 400, { ok: false, error: err.message });
+      }
+      console.error("[shieldpay-server] unexpected error:", err);
+      return sendJson(res, 500, { ok: false, error: "InternalServerError" });
+    }
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await engine.init();
+  const server = createAppServer();
+  server.listen(PORT, () => {
+    console.log(`[shieldpay] listening on http://localhost:${PORT} (SDK @0xbow/privacy-pools-v2-sdk@1.1.0)`);
+  });
+}

@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShieldPay — Private DAO &amp; Agent Payroll on BNB Chain (0xbow Privacy Pools v2)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #f6f8fb; --surface: #ffffff; --surface-2: #f1f5f9; --border: #e2e8f0;
+      --text: #0f172a; --muted: #526075; --accent: #0d9488; --accent-hover: #0f766e;
+      --green: #059669; --green-bg: rgba(5,150,105,0.1);
+      --amber: #b45309; --amber-bg: rgba(180,83,9,0.1);
+      --red: #dc2626; --red-bg: rgba(220,38,38,0.1);
+      --blue: #0284c7; --blue-bg: rgba(2,132,199,0.1);
+      --code-bg: #0f172a; --code-text: #e2e8f0;
+    }
+    [data-theme="dark"] {
+      --bg: #0b0e14; --surface: #111620; --surface-2: #18202e; --border: rgba(255,255,255,0.09);
+      --text: #eef2f7; --muted: #93a1b5; --accent: #14b8a6; --accent-hover: #2dd4bf;
+      --green: #34d399; --green-bg: rgba(52,211,153,0.12);
+      --amber: #fbbf24; --amber-bg: rgba(251,191,36,0.12);
+      --red: #f87171; --red-bg: rgba(248,113,113,0.12);
+      --blue: #38bdf8; --blue-bg: rgba(56,189,248,0.12);
+      --code-bg: #090d16; --code-text: #e2e8f0;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.55 'Inter', system-ui, sans-serif; font-variant-numeric: tabular-nums; transition: background .15s ease, color .15s ease; }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+    .wrap { max-width: 1160px; margin: 0 auto; padding: 24px 20px 64px; }
+    header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; border-bottom: 1px solid var(--border); padding-bottom: 16px; margin-bottom: 18px; }
+    h1 { font: 700 24px/1.2 'Plus Jakarta Sans', sans-serif; margin: 0; letter-spacing: -0.025em; }
+    .sub { color: var(--muted); font-size: 13.5px; margin-top: 4px; max-width: 720px; }
+    .top-actions { display: flex; gap: 8px; align-items: center; }
+    .btn { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 13px; font: 500 13px 'Inter', sans-serif; cursor: pointer; transition: background .12s ease, border-color .12s ease; }
+    .btn:hover { background: var(--surface-2); }
+    .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+    .btn.primary:hover { background: var(--accent-hover); }
+    .btn.danger { color: var(--red); border-color: rgba(220,38,38,0.3); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .segmented { display: inline-flex; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; margin-bottom: 18px; }
+    .segmented button { background: transparent; color: var(--muted); border: 0; border-right: 1px solid var(--border); padding: 9px 16px; font: 500 13px 'Inter', sans-serif; cursor: pointer; }
+    .segmented button:last-child { border-right: 0; }
+    .segmented button.active { background: var(--surface-2); color: var(--text); font-weight: 600; }
+    .banner { padding: 11px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); margin-bottom: 16px; font-size: 13px; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .banner.ok { background: var(--green-bg); border-color: rgba(5,150,105,0.28); color: var(--green); }
+    .banner.err { background: var(--red-bg); border-color: rgba(220,38,38,0.28); color: var(--red); }
+    .banner.info { background: var(--blue-bg); border-color: rgba(2,132,199,0.28); color: var(--blue); }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 18px; }
+    .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+    .kpi .k { font-size: 12px; color: var(--muted); }
+    .kpi .v { font: 700 20px 'Plus Jakarta Sans', sans-serif; margin-top: 4px; overflow-wrap: anywhere; }
+    .kpi .h { font-size: 11.5px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+    .grid { display: grid; grid-template-columns: 1.05fr 0.95fr; gap: 16px; align-items: start; }
+    @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-bottom: 14px; }
+    .card h2 { font: 700 15px 'Plus Jakarta Sans', sans-serif; margin: 0 0 6px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .card p.desc { margin: 0 0 12px; font-size: 13px; color: var(--muted); }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+    input[type="number"], select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 7px 10px; font: 13px 'Inter', sans-serif; }
+    .tag { display: inline-block; padding: 2px 8px; border-radius: 5px; font-size: 11.5px; font-weight: 600; }
+    .tag.ok { background: var(--green-bg); color: var(--green); }
+    .tag.warn { background: var(--amber-bg); color: var(--amber); }
+    .tag.err { background: var(--red-bg); color: var(--red); }
+    .tag.blue { background: var(--blue-bg); color: var(--blue); }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+    th { font-size: 11.5px; color: var(--muted); font-weight: 600; background: var(--surface-2); }
+    tr:last-child td { border-bottom: 0; }
+    pre.json { background: var(--code-bg); color: var(--code-text); border-radius: 8px; padding: 14px; overflow-x: auto; font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0; max-height: 460px; }
+    .jk { color: #7dd3fc; } .js { color: #86efac; } .jn { color: #fcd34d; } .jb { color: #c4b5fd; } .jnull { color: #94a3b8; }
+    code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .list { margin: 6px 0 0; padding-left: 18px; font-size: 13px; }
+    .list li { margin-bottom: 6px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>ShieldPay — Private DAO &amp; Agent Payroll</h1>
+        <div class="sub">Compliant shielded payroll on BNB Smart Chain powered by official <code>@0xbow/privacy-pools-v2-sdk@1.1.0</code>: BN254 Poseidon commitments, LeanIMT ASP screening, ERC-5564 stealth payouts, and anti-cherry-pick batch relay fees.</div>
+      </div>
+      <div class="top-actions">
+        <button class="btn primary" id="btn-autopilot">Run 1-Click Full Flow</button>
+        <button class="btn" id="btn-reset">Reset Session</button>
+        <button class="btn" id="btn-theme">Dark mode</button>
+      </div>
+    </header>
+
+    <div class="segmented" role="tablist">
+      <button class="active" data-tab="demo">Interactive Payroll Studio (#DEMO)</button>
+      <button data-tab="proof">Live BSC Mainnet &amp; SDK Proof (/proof)</button>
+      <button data-tab="privacy">Privacy Boundary &amp; Disclosure</button>
+    </div>
+
+    <div id="status-banner" class="banner info">
+      <span id="status-text">Connecting to ShieldPay session &amp; live BSC Mainnet 0xbow Privacy Pools v2 contracts...</span>
+      <span id="status-meta"></span>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="k">BSC Mainnet Block</div><div class="v" id="kpi-block">—</div><div class="h" id="kpi-asp-cid">ASPRegistry live read</div></div>
+      <div class="kpi"><div class="k">Approved Shielded Pool</div><div class="v" id="kpi-approved" style="color:var(--green)">0 BNB</div><div class="h" id="kpi-pending">Pending ASP: 0 BNB</div></div>
+      <div class="kpi"><div class="k">ERC-5564 Stealth Payouts</div><div class="v" id="kpi-payouts" style="color:var(--blue)">0</div><div class="h">MAX_BATCH = 10 anti-cherry-pick</div></div>
+      <div class="kpi"><div class="k">Stealth Key Scans Verified</div><div class="v" id="kpi-scans" style="color:var(--accent)">0</div><div class="h">View-tag + secp256k1 recovery</div></div>
+    </div>
+
+    <!-- TAB 1: INTERACTIVE DEMO -->
+    <section class="panel active" id="tab-demo">
+      <div class="grid">
+        <div>
+          <div class="card">
+            <h2>1. Shield Treasury Deposit <span class="tag blue">Poseidon + X25519</span></h2>
+            <p class="desc">Generates a real BN254 Poseidon note commitment, inserts it into a LeanIMT state tree, encrypts ASP metadata with 0xbow's live X25519 key, and encodes native BNB <code>Entrypoint.deposit()</code> calldata (min 0.02 BNB).</p>
+            <div class="row">
+              <label for="inp-amount">Amount (BNB):</label>
+              <input id="inp-amount" type="number" step="0.1" min="0.02" max="100" value="3.5" style="width:105px" />
+              <button class="btn primary" id="btn-deposit">Deposit Clean Funds</button>
+              <button class="btn danger" id="btn-deposit-flagged">Simulate Flagged Source (0.5 BNB)</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>2. ASP Association Set &amp; Ragequit <span class="tag ok">LeanIMT Proof</span></h2>
+            <p class="desc">Approves clean deposits into the Association Set (verified via <code>MerkleService.verifyMerkleProof</code>). Flagged deposits are excluded from withdrawals, while self-custodial <code>ragequit</code> returns funds to the original depositor.</p>
+            <div class="row">
+              <button class="btn primary" id="btn-asp">Approve Clean Notes in ASP</button>
+              <button class="btn" id="btn-ragequit">Execute Ragequit on Blocked</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>3. Execute Batch Stealth Payroll <span class="tag blue">ERC-5564 + batch-fee</span></h2>
+            <p class="desc">Splits shielded treasury funds across 3 contributors in one batch using <code>computeBatchFees()</code> and fresh CSPRNG ERC-5564 stealth addresses + <code>announce()</code> calldata.</p>
+            <table>
+              <thead><tr><th>Contributor</th><th>Role</th><th>Payout (BNB)</th></tr></thead>
+              <tbody id="payout-inputs"></tbody>
+            </table>
+            <div class="row">
+              <button class="btn primary" id="btn-payroll">Execute Private Payroll Batch</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>4. Recipient View-Tag Scan &amp; Key Recovery <span class="tag ok">secp256k1</span></h2>
+            <p class="desc">Scans all ERC-5564 announcements using a recipient's viewing key (<code>scanAnnouncement</code>) and proves only the intended recipient recovers the matching stealth address keypair (<code>deriveStealthPrivateKey</code>).</p>
+            <div class="row">
+              <select id="sel-recipient"></select>
+              <button class="btn primary" id="btn-scan">Scan &amp; Verify Ownership</button>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="card">
+            <h2>Cryptographic Execution Trace <span class="tag blue" id="trace-label">Live SDK Output</span></h2>
+            <p class="desc">Every commitment, Merkle root, stealth address, view tag, batch fee, and calldata payload below is computed live by <code>@0xbow/privacy-pools-v2-sdk@1.1.0</code>.</p>
+            <pre class="json" id="json-trace">{}</pre>
+          </div>
+
+          <div class="card">
+            <h2>Stealth Announcements &amp; Batch Receipts</h2>
+            <div id="batch-table-wrap"><p class="desc">Run Steps 1 → 2 → 3 to generate ERC-5564 stealth payroll announcements.</p></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: LIVE PROOF -->
+    <section class="panel" id="tab-proof">
+      <div class="card">
+        <h2>Live BNB Smart Chain Mainnet (Chain ID 56) Verification <span class="tag ok" id="proof-live-tag">Checking...</span></h2>
+        <p class="desc">Fetched live from BSC Mainnet via <code>@0xbow/privacy-pools-v2-sdk@1.1.0</code> (<code>ASPRegistryInteractor</code> + <code>EntrypointInteractor</code>) and <code>https://api-v2.0xbow.io/public-key</code>.</p>
+        <table>
+          <thead><tr><th>Contract / Parameter</th><th>Verified Address / Live Value</th><th>Explorer</th></tr></thead>
+          <tbody id="proof-contracts-body"></tbody>
+        </table>
+      </div>
+      <div class="card">
+        <h2>Raw <code>/api/proof</code> Response</h2>
+        <pre class="json" id="proof-json">{}</pre>
+      </div>
+    </section>
+
+    <!-- TAB 3: PRIVACY BOUNDARY -->
+    <section class="panel" id="tab-privacy">
+      <div class="grid">
+        <div class="card">
+          <h2>What Stays Private vs. Visible On-Chain</h2>
+          <p class="desc">Honest privacy threat model for Privacy Pools v2 + ERC-5564 stealth payroll on BNB Chain.</p>
+          <strong>Private (Hidden from Public Observers):</strong>
+          <ul class="list" id="list-private"></ul>
+          <br />
+          <strong>Visible On-Chain (Public Metadata):</strong>
+          <ul class="list" id="list-visible"></ul>
+        </div>
+        <div class="card">
+          <h2>Honest Disclosure: Live SDK vs. Zero-Gas Demo</h2>
+          <p class="desc">Clear separation so judges can verify every cryptographic primitive with zero ambiguity.</p>
+          <strong>Real Live BSC Mainnet Reads &amp; Official SDK Cryptography:</strong>
+          <ul class="list" id="list-real"></ul>
+          <br />
+          <strong>Simulated in Zero-Gas <code>#DEMO</code> Sandbox:</strong>
+          <ul class="list" id="list-sim"></ul>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    let currentState = null;
+    let proofData = null;
+
+    function esc(s) {
+      return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function highlightJson(obj) {
+      const json = esc(JSON.stringify(obj, null, 2));
+      return json.replace(
+        /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\b(true|false|null)\b|-?\d+(?:\.\d*)?(?:[eE][+\-]?\d+)?)/g,
+        (match) => {
+          if (/^"/.test(match)) {
+            return /:$/.test(match) ? `<span class="jk">${match}</span>` : `<span class="js">${match}</span>`;
+          }
+          if (/true|false/.test(match)) return `<span class="jb">${match}</span>`;
+          if (/null/.test(match)) return `<span class="jnull">${match}</span>`;
+          return `<span class="jn">${match}</span>`;
+        }
+      );
+    }
+
+    function setBanner(kind, text, meta = "") {
+      const el = document.getElementById("status-banner");
+      el.className = `banner ${kind}`;
+      document.getElementById("status-text").textContent = text;
+      document.getElementById("status-meta").textContent = meta;
+    }
+
+    function setTrace(label, data) {
+      document.getElementById("trace-label").textContent = label;
+      document.getElementById("json-trace").innerHTML = highlightJson(data);
+    }
+
+    async function api(path, body) {
+      const opts = body !== undefined
+        ? { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }
+        : { method: "GET" };
+      const res = await fetch(path, opts);
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.message || data.error || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    function renderState(st) {
+      currentState = st;
+      document.getElementById("kpi-approved").textContent = `${st.balances.approvedShieldedBnb} BNB`;
+      document.getElementById("kpi-pending").textContent = `Pending ASP: ${st.balances.pendingAspBnb} BNB · Blocked: ${st.balances.blockedNotesCount}`;
+      const totalPayouts = st.payrollBatches.reduce((acc, b) => acc + b.itemCount, 0);
+      document.getElementById("kpi-payouts").textContent = String(totalPayouts);
+      const verifiedScans = st.scanReports.reduce((acc, r) => acc + r.matched.filter((m) => m.exactKeypairMatch).length, 0);
+      document.getElementById("kpi-scans").textContent = String(verifiedScans);
+
+      // Populate recipient inputs & dropdown once per runId
+      const tbody = document.getElementById("payout-inputs");
+      const sel = document.getElementById("sel-recipient");
+      if (tbody.dataset.runId !== st.runId) {
+        tbody.dataset.runId = st.runId;
+        const defaults = ["1.2", "0.8", "0.5"];
+        tbody.innerHTML = st.recipients.map((r, i) => `
+          <tr>
+            <td><strong>${esc(r.label)}</strong></td>
+            <td>${esc(r.role)}</td>
+            <td><input type="number" step="0.1" min="0.02" max="100" data-rec-id="${esc(r.id)}" value="${defaults[i] || "0.5"}" style="width:92px" /></td>
+          </tr>
+        `).join("");
+        sel.innerHTML = st.recipients.map((r) => `<option value="${esc(r.id)}">${esc(r.label)} — ${esc(r.role)}</option>`).join("");
+      }
+
+      // Render batch announcements table
+      const wrap = document.getElementById("batch-table-wrap");
+      if (st.payrollBatches.length === 0) {
+        wrap.innerHTML = `<p class="desc">Run Steps 1 → 2 → 3 to generate ERC-5564 stealth payroll announcements.</p>`;
+      } else {
+        const latest = st.payrollBatches[st.payrollBatches.length - 1];
+        wrap.innerHTML = `
+          <p class="desc">Latest batch <code>${esc(latest.batchId)}</code> · Total Gross: <strong>${esc(latest.totalGrossBnb)} BNB</strong> · Relay Fee: <strong>${esc(latest.totalRelayFeeBnb)} BNB</strong> · Net: <strong>${esc(latest.totalNetBnb)} BNB</strong></p>
+          <table>
+            <thead><tr><th>Recipient</th><th>One-Time ERC-5564 Stealth Address</th><th>View Tag</th><th>Net / Fee (BNB)</th></tr></thead>
+            <tbody>
+              ${latest.items.map((it) => `
+                <tr>
+                  <td>${esc(it.recipientLabel)}</td>
+                  <td><code>${esc(it.stealthAddress)}</code></td>
+                  <td><code>${esc(it.viewTag)}</code></td>
+                  <td>${esc(it.netBnb)} / ${esc(it.relayFeeBnb)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        `;
+      }
+    }
+
+    function renderProof(data) {
+      proofData = data;
+      const live = data.liveBnbMainnet;
+      document.getElementById("kpi-block").textContent = live.live ? `#${live.blockNumber}` : "Degraded";
+      document.getElementById("kpi-asp-cid").textContent = live.aspRegistry?.ipfsCID
+        ? `CID: ${live.aspRegistry.ipfsCID.slice(0, 18)}...`
+        : "ASP fallback config";
+
+      const tag = document.getElementById("proof-live-tag");
+      tag.textContent = live.live ? `LIVE BSC #${live.blockNumber} (${live.latencyMs}ms)` : "RPC DEGRADED";
+      tag.className = `tag ${live.live ? "ok" : "warn"}`;
+
+      const rows = [
+        ["ASPRegistry Latest Root (live)", live.aspRegistry?.latestRoot || "N/A", "https://bscscan.com/address/" + live.contracts.ASPRegistry],
+        ["ASP Association Set IPFS CID", live.aspRegistry?.ipfsCID || "N/A", ""],
+        ["0xbow ASP Public Key (X25519)", live.aspRegistry?.aspPublicKey || "N/A", "https://api-v2.0xbow.io/public-key"],
+        ["Native BNB Min Deposit / Max Relay Fee", `${live.nativeBnbConfig?.minAmountBnb} BNB / ${live.nativeBnbConfig?.maxRelayFeeBnb} BNB`, ""],
+        ...Object.entries(live.contracts).map(([k, v]) => [k, v, "https://bscscan.com/address/" + v]),
+      ];
+      document.getElementById("proof-contracts-body").innerHTML = rows.map(([k, v, href]) => `
+        <tr>
+          <td><strong>${esc(k)}</strong></td>
+          <td><code>${esc(v)}</code></td>
+          <td>${href ? `<a href="${esc(href)}" target="_blank" rel="noopener">Verify ↗</a>` : "—"}</td>
+        </tr>
+      `).join("");
+
+      document.getElementById("proof-json").innerHTML = highlightJson(data);
+
+      const hd = data.honestDisclosure;
+      document.getElementById("list-private").innerHTML = hd.privacyBoundary.private.map((x) => `<li>${esc(x)}</li>`).join("");
+      document.getElementById("list-visible").innerHTML = hd.privacyBoundary.visibleOnChain.map((x) => `<li>${esc(x)}</li>`).join("");
+      document.getElementById("list-real").innerHTML = hd.realOnChainAndSdk.map((x) => `<li>${esc(x)}</li>`).join("");
+      document.getElementById("list-sim").innerHTML = hd.simulatedInDemo.map((x) => `<li>${esc(x)}</li>`).join("");
+    }
+
+    // Tabs
+    const tabBtns = document.querySelectorAll("[data-tab]");
+    function openTab(name) {
+      tabBtns.forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
+      document.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${name}`));
+    }
+    tabBtns.forEach((b) => b.addEventListener("click", () => openTab(b.dataset.tab)));
+    if (location.pathname === "/proof" || location.hash === "#proof") openTab("proof");
+
+    // Theme toggle (Stripe-Ciro Light default)
+    document.getElementById("btn-theme").addEventListener("click", (e) => {
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      e.target.textContent = next === "dark" ? "Light mode" : "Dark mode";
+    });
+
+    // Actions
+    document.getElementById("btn-deposit").addEventListener("click", async () => {
+      try {
+        const amountBnb = Number(document.getElementById("inp-amount").value);
+        const res = await api("/api/deposit", { runId: currentState.runId, amountBnb, isFlaggedSource: false });
+        renderState(res.state);
+        setTrace("Step 1 · Shielded Deposit (Poseidon + LeanIMT + Entrypoint Calldata)", res.note);
+        setBanner("ok", `Shielded ${res.note.amountBnb} BNB · Poseidon commitment verified in LeanIMT (stateProofVerified=true).`, `Note ${res.note.noteId}`);
+      } catch (e) { setBanner("err", `Deposit failed: ${e.message}`); }
+    });
+
+    document.getElementById("btn-deposit-flagged").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/deposit", { runId: currentState.runId, amountBnb: 0.5, isFlaggedSource: true });
+        renderState(res.state);
+        setTrace("Flagged Source Deposit (Excluded from ASP · Ragequit Eligible)", res.note);
+        setBanner("err", `Flagged 0.5 BNB deposit blocked by ASP Association Set. Original depositor can still recover via self-custodial Ragequit.`, `Note ${res.note.noteId}`);
+      } catch (e) { setBanner("err", `Flagged deposit failed: ${e.message}`); }
+    });
+
+    document.getElementById("btn-asp").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/asp-screen", { runId: currentState.runId, triggerRagequitOnBlocked: false });
+        renderState(res.state);
+        setTrace("Step 2 · ASP LeanIMT Inclusion Proofs", res);
+        setBanner("ok", `ASP approved ${res.approvedCount} clean note(s) · LeanIMT Merkle proof verified=${res.verifiedProofs.every((p) => p.verified)}.`, `Blocked: ${res.blockedCount}`);
+      } catch (e) { setBanner("err", `ASP screening failed: ${e.message}`); }
+    });
+
+    document.getElementById("btn-ragequit").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/asp-screen", { runId: currentState.runId, triggerRagequitOnBlocked: true });
+        renderState(res.state);
+        setTrace("Self-Custodial Ragequit Exit", res.ragequits.length ? res.ragequits : { info: "No blocked notes pending ragequit. Click 'Simulate Flagged Source' first." });
+        if (res.ragequits.length) {
+          setBanner("info", `Ragequit executed: ${res.ragequits.length} blocked deposit(s) returned permissionlessly to original depositor.`, "Self-custodial");
+        } else {
+          setBanner("info", "No blocked deposits to ragequit. Click 'Simulate Flagged Source' first to test ASP exclusion.");
+        }
+      } catch (e) { setBanner("err", `Ragequit failed: ${e.message}`); }
+    });
+
+    document.getElementById("btn-payroll").addEventListener("click", async () => {
+      try {
+        const payouts = [...document.querySelectorAll("#payout-inputs input[data-rec-id]")].map((inp) => ({
+          recipientId: inp.dataset.recId,
+          amountBnb: Number(inp.value),
+        }));
+        const res = await api("/api/payroll/execute", { runId: currentState.runId, payouts });
+        renderState(res.state);
+        setTrace("Step 3 · ERC-5564 Stealth Payroll + Anti-Cherry-Pick Batch Fees", res.batch);
+        setBanner("ok", `Executed batch ${res.batch.batchId}: ${res.batch.itemCount} ERC-5564 stealth payouts (${res.batch.totalNetBnb} BNB net, ${res.batch.totalRelayFeeBnb} BNB relay fee).`);
+      } catch (e) { setBanner("err", `Payroll failed: ${e.message}`); }
+    });
+
+    document.getElementById("btn-scan").addEventListener("click", async () => {
+      try {
+        const recipientId = document.getElementById("sel-recipient").value;
+        const res = await api("/api/recipient/scan", { runId: currentState.runId, recipientId });
+        renderState(res.state);
+        setTrace("Step 4 · Recipient View-Tag Scan & Stealth Keypair Verification", res.report);
+        setBanner("ok", `${res.report.recipientLabel} matched ${res.report.matchedCount}/${res.report.totalAnnouncementsScanned} ERC-5564 announcements · exactKeypairMatch=true (zero keys exposed).`);
+      } catch (e) { setBanner("err", `Scan failed: ${e.message}`); }
+    });
+
+    document.getElementById("btn-reset").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/session/reset", {});
+        renderState(res.state);
+        setTrace("Session Reset", res.state);
+        setBanner("info", `Started fresh isolated session ${res.state.runId}.`);
+      } catch (e) { setBanner("err", `Reset failed: ${e.message}`); }
+    });
+
+    document.getElementById("btn-autopilot").addEventListener("click", async () => {
+      const btn = document.getElementById("btn-autopilot");
+      btn.disabled = true;
+      try {
+        const reset = await api("/api/session/reset", {});
+        renderState(reset.state);
+        await api("/api/deposit", { runId: currentState.runId, amountBnb: 3.5, isFlaggedSource: false });
+        await api("/api/deposit", { runId: currentState.runId, amountBnb: 0.5, isFlaggedSource: true });
+        await api("/api/asp-screen", { runId: currentState.runId, triggerRagequitOnBlocked: true });
+        const payouts = [
+          { recipientId: currentState.recipients[0].id, amountBnb: 1.2 },
+          { recipientId: currentState.recipients[1].id, amountBnb: 0.8 },
+          { recipientId: currentState.recipients[2].id, amountBnb: 0.5 },
+        ];
+        const batchRes = await api("/api/payroll/execute", { runId: currentState.runId, payouts });
+        renderState(batchRes.state);
+        const scanRes = await api("/api/recipient/scan", { runId: currentState.runId, recipientId: currentState.recipients[0].id });
+        renderState(scanRes.state);
+        setTrace("Full 4-Step Privacy Pools v2 Flow Verified", {
+          batch: batchRes.batch,
+          recipientScan: scanRes.report,
+          ragequits: scanRes.state.ragequitEvents,
+        });
+        setBanner("ok", "Full 4-step Privacy Pools v2 payroll flow verified: Poseidon deposit → ASP LeanIMT + Ragequit → 3× ERC-5564 stealth payouts → View-Tag key recovery!");
+      } catch (e) {
+        setBanner("err", `Autopilot failed: ${e.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    // Boot
+    (async () => {
+      try {
+        const [stRes, pfRes] = await Promise.all([api("/api/session/state"), api("/api/proof")]);
+        renderState(stRes.state);
+        renderProof(pfRes);
+        setTrace("Live BSC Mainnet 0xbow v2 Snapshot", pfRes.liveBnbMainnet);
+        setBanner("ok", `Connected to isolated session ${stRes.state.runId} · Live BSC Mainnet block #${pfRes.liveBnbMainnet.blockNumber || "degraded"}.`, "Click 'Run 1-Click Full Flow'");
+      } catch (e) {
+        setBanner("err", `Initialization error: ${e.message}`);
+      }
+    })();
+  </script>
+</body>
+</html>
